@@ -1,0 +1,628 @@
+"""FastAPI backend for the Voice Assistant with RAG."""
+
+import os
+import io
+import zipfile
+import tempfile
+import shutil
+import json
+from pathlib import Path
+from typing import List, Optional
+
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, WebSocket
+from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+import uvicorn
+
+import config
+from modules.stt import get_stt_engine
+from modules.tts import get_tts_engine
+from modules.llm import get_llm_engine
+from modules.rag import get_rag_engine
+
+# Initialize FastAPI app
+app = FastAPI(
+    title="Voice Assistant with RAG",
+    description="A local voice assistant with document Q&A capabilities",
+    version="1.0.0"
+)
+
+# Mount static files and templates
+app.mount("/static", StaticFiles(directory=str(config.BASE_DIR / "static")), name="static")
+templates = Jinja2Templates(directory=str(config.BASE_DIR / "templates"))
+
+
+@app.on_event("startup")
+async def startup_event():
+    """Initialize all engines on startup."""
+    print("[INFO] Starting Voice Assistant...")
+    print("[INFO] Loading models...")
+    
+    try:
+        get_stt_engine()
+        print("[OK] STT engine ready")
+    except Exception as e:
+        print("[WARN] STT engine error: {}".format(e))
+    
+    try:
+        get_tts_engine()
+        print("[OK] TTS engine ready")
+    except Exception as e:
+        print("[WARN] TTS engine error: {}".format(e))
+    
+    try:
+        llm = get_llm_engine()
+        if llm.check_connection():
+            print("[OK] LLM engine ready")
+        else:
+            print("[WARN] LLM not connected - ensure Ollama is running")
+    except Exception as e:
+        print("[WARN] LLM engine error: {}".format(e))
+    
+    try:
+        rag = get_rag_engine()
+        print("[OK] RAG engine ready")
+        
+        # AUTO-INDEX: Index all files in the data folder on startup
+        data_files = list(config.DATA_DIR.glob("*"))
+        if data_files:
+            print("[INFO] Found {} files in data folder, indexing...".format(len(data_files)))
+            for file_path in data_files:
+                if file_path.is_file() and file_path.suffix.lower() in config.SUPPORTED_EXTENSIONS:
+                    try:
+                        result = rag.add_file(str(file_path))
+                        if result.get("status") == "success":
+                            print("  [OK] Indexed: {}".format(file_path.name))
+                        else:
+                            print("  [WARN] Failed: {} - {}".format(file_path.name, result.get('error', 'Unknown')))
+                    except Exception as e:
+                        print("  [WARN] Error indexing {}: {}".format(file_path.name, e))
+            print("[INFO] Auto-indexing complete")
+        else:
+            print("[INFO] No files in data folder to index")
+            
+    except Exception as e:
+        print("[WARN] RAG engine error: {}".format(e))
+    
+    print("\n[INFO] Voice Assistant is ready!")
+    print("[INFO] Open http://localhost:8000 in your browser\n")
+
+
+@app.get("/", response_class=HTMLResponse)
+async def home(request: Request):
+    """Serve the main page."""
+    return templates.TemplateResponse("index.html", {"request": request})
+
+
+@app.get("/health")
+async def health_check():
+    """Health check endpoint."""
+    llm = get_llm_engine()
+    return {
+        "status": "healthy",
+        "ollama_connected": llm.check_connection()
+    }
+
+
+@app.post("/transcribe")
+async def transcribe_audio(audio: UploadFile = File(...)):
+    """
+    Transcribe audio to text.
+    
+    Accepts various audio formats (WebM, WAV, etc.) and returns transcription.
+    """
+    try:
+        import tempfile
+        import os
+        
+        # Read audio file
+        audio_bytes = await audio.read()
+        
+        if len(audio_bytes) == 0:
+            return {"text": ""}
+        
+        # Save to temporary file - faster-whisper can handle various formats
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".webm") as temp_file:
+            temp_file.write(audio_bytes)
+            temp_path = temp_file.name
+        
+        try:
+            # Use faster-whisper's file transcription (handles format conversion)
+            stt = get_stt_engine()
+            text = stt.transcribe_file(temp_path)
+            
+            if not text or not text.strip():
+                print("Warning: Empty transcription result")
+            
+            return {"text": text}
+            
+        finally:
+            # Clean up temporary file
+            if os.path.exists(temp_path):
+                try:
+                    os.unlink(temp_path)
+                except:
+                    pass
+        
+    except Exception as e:
+        import traceback
+        error_msg = f"Transcription failed: {str(e)}"
+        print(f"Transcription error: {error_msg}")
+        print(traceback.format_exc())
+        return {"text": "", "error": error_msg}
+
+
+def _expand_query(query: str) -> str:
+    """
+    Fast static query expansion - no LLM call, instant.
+    """
+    # Static keyword expansions (instant, no API call)
+    expansions = {
+        'deploy': 'deployment hosting production Render Streamlit',
+        'deployed': 'deployment hosting production Render Streamlit',
+        'codebert': 'CodeBERT model GPT comparison selection',
+        'gpt': 'GPT CodeBERT model comparison selection',
+        'architecture': 'design structure components layers',
+    }
+    
+    query_lower = query.lower()
+    for keyword, expansion in expansions.items():
+        if keyword in query_lower:
+            return f"{query} {expansion}"
+    
+    return query  # No expansion needed
+
+
+
+@app.post("/chat")
+async def chat(message: str = Form(...), use_rag: bool = Form(True)):
+    """
+    Send a message to the assistant.
+    
+    If use_rag is True, will search indexed documents for context.
+    """
+    try:
+        llm = get_llm_engine()
+        
+        # Standard settings for all queries
+        top_k = config.TOP_K_RESULTS
+        max_context = config.MAX_CONTEXT_LENGTH
+        
+        # Get RAG context if enabled
+        context = None
+        sources = []
+        if use_rag:
+            rag = get_rag_engine()
+            
+            # Query expansion: Add related terms to improve search
+            search_query = _expand_query(message)
+            
+            # Detect if this is a follow-up/detail request - EXPANDED list
+            followup_keywords = ['explain more', 'in depth', 'in detail', 'detailed', 'elaborate', 
+                                 'more about', 'tell me more', 'give example', 'example', 
+                                 'another example', 'one more', 'give me another', 'can you give',
+                                 'can you explain', 'explain it', 'explain further', 'further',
+                                 'more info', 'more information', 'what about', 'how about',
+                                 'explain about', 'tell me about', 'describe', 'clarify',
+                                 'detail', 'details', 'specifics', 'specifically']
+            is_followup = any(kw in message.lower() for kw in followup_keywords)
+            
+            # Also consider short vague queries as follow-ups (less than 6 words)
+            is_vague = len(message.split()) < 6 and not any(
+                keyword in message.lower() for keyword in ['what is', 'define', 'how does', 'who is', 'where is']
+            )
+            
+            # Build search query with conversation context
+            # BUT: If the message contains a specific topic (3+ word nouns), use it directly
+            has_specific_topic = len(message.split()) >= 4 or any(
+                word.lower() in message.lower() for word in ['bugflow', 'bug flow', 'waterfall', 'spiral', 'v-model', 'severity', 'accuracy']
+            )
+            
+            if (is_followup or is_vague) and llm.conversation_history and not has_specific_topic:
+                # Get recent conversation context (last 3 exchanges)
+                recent_context = []
+                for msg in llm.conversation_history[-6:]:  # Last 6 messages (3 exchanges)
+                    role = msg.get("role", "")
+                    content = msg.get("content", "")
+                    if role == "user" and content:
+                        # Skip if it's also a follow-up
+                        if not any(kw in content.lower() for kw in followup_keywords):
+                            recent_context.append(content)
+                    elif role == "assistant" and content:
+                        # Extract key terms from assistant response
+                        recent_context.append(content[:100])
+                
+                if recent_context:
+                    # Combine previous context with current query
+                    context_text = " ".join(recent_context[-2:])  # Use last 2 context items
+                    search_query = f"{context_text} {message}"
+                    print(f"[DEBUG] Follow-up detected. Enhanced query: {search_query[:100]}")
+                    # Get more results for follow-ups to find relevant content
+                    top_k = min(top_k + 3, 10)
+                else:
+                    search_query = _expand_query(message)
+            else:
+                # Use the message directly when it has a specific topic
+                search_query = _expand_query(message)
+                if has_specific_topic:
+                    print(f"[DEBUG] Specific topic detected, using direct query: {message}")
+            
+            # Perform search
+            results = rag.search(search_query, top_k=top_k)
+            
+            # If no results and it's a follow-up, try searching with just the message
+            if not results and (is_followup or is_vague):
+                print(f"[DEBUG] No results with context, trying direct query: {message}")
+                results = rag.search(message, top_k=top_k)
+                search_query = message
+            
+            if results:
+                # Use lenient threshold for follow-ups (1.4), moderate for new questions (1.15)
+                # Lower = stricter, higher = more lenient
+                threshold = 1.4 if (is_followup or is_vague) else 1.15
+                context = rag.get_context(search_query, top_k=top_k, relevance_threshold=threshold)
+                sources = list(set([
+                    doc.metadata.get('file_name', 'Unknown')
+                    for doc, _ in results
+                ]))
+                print(f"[DEBUG] Found {len(results)} results from {len(sources)} sources (threshold: {threshold})")
+            else:
+                print(f"[DEBUG] No results found for query: {search_query}")
+        
+        # Get response from LLM
+        response = llm.chat(message, context=context)
+        
+        return {
+            "response": response,
+            "sources": sources
+        }
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/chat-stream")
+async def chat_stream(message: str = Form(...), use_rag: bool = Form(True)):
+    """
+    Stream chat response using Server-Sent Events (SSE).
+    Returns responses word by word like ChatGPT.
+    """
+    import json
+    
+    llm = get_llm_engine()
+    
+    # Get RAG context if enabled
+    context = None
+    sources = []
+    if use_rag:
+        rag = get_rag_engine()
+        
+        # Detect follow-up questions (same logic as /chat endpoint) - EXPANDED list
+        followup_keywords = ['explain more', 'in depth', 'in detail', 'detailed', 'elaborate', 
+                             'more about', 'tell me more', 'give example', 'example', 
+                             'another example', 'one more', 'give me another', 'can you give',
+                             'can you explain', 'explain it', 'explain further', 'further',
+                             'more info', 'more information', 'what about', 'how about',
+                             'explain about', 'tell me about', 'describe', 'clarify',
+                             'detail', 'details', 'specifics', 'specifically']
+        is_followup = any(kw in message.lower() for kw in followup_keywords)
+        is_vague = len(message.split()) < 6 and not any(
+            keyword in message.lower() for keyword in ['what is', 'define', 'how does', 'who is', 'where is']
+        )
+        
+        # Build search query with conversation context
+        if (is_followup or is_vague) and llm.conversation_history:
+            recent_context = []
+            for msg in llm.conversation_history[-6:]:
+                role = msg.get("role", "")
+                content = msg.get("content", "")
+                if role == "user" and content:
+                    if not any(kw in content.lower() for kw in followup_keywords):
+                        recent_context.append(content)
+                elif role == "assistant" and content:
+                    recent_context.append(content[:100])
+            
+            if recent_context:
+                context_text = " ".join(recent_context[-2:])
+                search_query = f"{context_text} {message}"
+                top_k = min(config.TOP_K_RESULTS + 3, 10)
+            else:
+                search_query = _expand_query(message)
+                top_k = config.TOP_K_RESULTS
+        else:
+            search_query = _expand_query(message)
+            top_k = config.TOP_K_RESULTS
+        
+        results = rag.search(search_query, top_k=top_k)
+        
+        # If no results and it's a follow-up, try direct query
+        if not results and (is_followup or is_vague):
+            results = rag.search(message, top_k=top_k)
+            search_query = message
+        
+        if results:
+            # Use lenient threshold for follow-ups (1.4), moderate for new questions (1.15)
+            threshold = 1.4 if (is_followup or is_vague) else 1.15
+            context = rag.get_context(search_query, top_k=top_k, relevance_threshold=threshold)
+            sources = list(set([
+                doc.metadata.get('file_name', 'Unknown')
+                for doc, _ in results
+            ]))
+    
+    import queue
+    import threading
+    
+    # Use a thread-safe queue to stream from sync to async
+    chunk_queue = queue.Queue()
+    
+    def run_sync_generator():
+        """Run the sync generator in a thread."""
+        try:
+            for chunk in llm.chat_stream(message, context=context):
+                chunk_queue.put(("chunk", chunk))
+            chunk_queue.put(("done", sources))
+        except Exception as e:
+            chunk_queue.put(("error", str(e)))
+    
+    # Start the generator in a background thread
+    thread = threading.Thread(target=run_sync_generator)
+    thread.start()
+    
+    async def generate():
+        """Stream response chunks as SSE events."""
+        while True:
+            # Non-blocking check with small timeout
+            try:
+                item = chunk_queue.get(timeout=0.1)
+                event_type, data = item
+                
+                if event_type == "chunk":
+                    yield f"data: {json.dumps({'chunk': data})}\n\n"
+                elif event_type == "done":
+                    yield f"data: {json.dumps({'done': True, 'sources': data})}\n\n"
+                    break
+                elif event_type == "error":
+                    yield f"data: {json.dumps({'error': data})}\n\n"
+                    break
+            except queue.Empty:
+                # Check if thread is still running
+                if not thread.is_alive():
+                    break
+                await asyncio.sleep(0.01)  # Small delay to not block
+    
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+        }
+    )
+
+
+@app.websocket("/ws/chat")
+async def websocket_chat(websocket: WebSocket):
+    """
+    WebSocket endpoint for real-time streaming chat.
+    Avoids browser buffering issues of SSE.
+    """
+    await websocket.accept()
+    
+    try:
+        while True:
+            # Receive message from client
+            data = await websocket.receive_json()
+            message = data.get('message', '')
+            use_rag = data.get('use_rag', True)
+            
+            llm = get_llm_engine()
+            
+            # Get RAG context if enabled
+            context = None
+            sources = []
+            if use_rag:
+                rag = get_rag_engine()
+                search_query = _expand_query(message)
+                
+                results = rag.search(search_query)
+                if results:
+                    context = rag.get_context(search_query)
+                    sources = list(set([
+                        doc.metadata.get('file_name', 'Unknown')
+                        for doc, _ in results
+                    ]))
+            
+            # Stream response chunks
+            for chunk in llm.chat_stream(message, context=context):
+                await websocket.send_json({"chunk": chunk})
+            
+            # Send completion with sources
+            await websocket.send_json({"done": True, "sources": sources})
+            
+    except Exception as e:
+        await websocket.send_json({"error": str(e)})
+    finally:
+        await websocket.close()
+
+@app.post("/speak")
+async def text_to_speech(text: str = Form(...), voice: str = Form(None)):
+    """
+    Convert text to speech.
+    
+    Returns audio as WAV file.
+    """
+    try:
+        tts = get_tts_engine()
+        audio_bytes = tts.synthesize(text, voice=voice)
+        
+        if not audio_bytes:
+            raise HTTPException(status_code=500, detail="TTS synthesis failed")
+        
+        return StreamingResponse(
+            io.BytesIO(audio_bytes),
+            media_type="audio/wav",
+            headers={"Content-Disposition": "attachment; filename=response.wav"}
+        )
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# Background upload status tracking
+import asyncio
+import uuid
+
+upload_status = {}  # {upload_id: {"status": "processing/done/error", "file": "name", "result": {...}}}
+
+
+@app.post("/upload")
+async def upload_file(file: UploadFile = File(...)):
+    """
+    Upload a file to be indexed.
+    For large files (PDFs), processes in background.
+    """
+    try:
+        # Generate upload ID for tracking
+        upload_id = str(uuid.uuid4())[:8]
+        
+        # Save file immediately
+        file_path = config.UPLOADS_DIR / file.filename
+        content = await file.read()
+        
+        with open(file_path, 'wb') as f:
+            f.write(content)
+        
+        # For PDFs (large files), process in background
+        if file.filename.lower().endswith('.pdf'):
+            upload_status[upload_id] = {"status": "processing", "file": file.filename}
+            
+            # Start background task
+            asyncio.create_task(_process_file_background(upload_id, file_path, file.filename))
+            
+            return {
+                "status": "processing",
+                "upload_id": upload_id,
+                "message": f"Processing {file.filename} in background..."
+            }
+        
+        # For small files, process immediately
+        rag = get_rag_engine()
+        result = rag.add_file(str(file_path))
+        
+        return {"results": [result]}
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+async def _process_file_background(upload_id: str, file_path: Path, filename: str):
+    """Process file in background and update status."""
+    try:
+        rag = get_rag_engine()
+        result = rag.add_file(str(file_path))
+        
+        upload_status[upload_id] = {
+            "status": "done",
+            "file": filename,
+            "result": result
+        }
+    except Exception as e:
+        upload_status[upload_id] = {
+            "status": "error",
+            "file": filename,
+            "error": str(e)
+        }
+
+
+@app.get("/upload-status/{upload_id}")
+async def get_upload_status(upload_id: str):
+    """Check status of background upload."""
+    if upload_id not in upload_status:
+        return {"status": "not_found"}
+    return upload_status[upload_id]
+
+
+@app.get("/files")
+async def list_files():
+    """List all indexed documents."""
+    try:
+        rag = get_rag_engine()
+        documents = rag.list_documents()
+        return {"documents": documents}
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/files/{file_name}")
+async def delete_file(file_name: str):
+    """Delete a document from the index."""
+    try:
+        rag = get_rag_engine()
+        result = rag.delete_document(file_name)
+        
+        # Also delete from uploads if exists
+        file_path = config.UPLOADS_DIR / file_name
+        if file_path.exists():
+            file_path.unlink()
+        
+        return result
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/clear")
+async def clear_all():
+    """Clear all indexed documents and conversation history."""
+    try:
+        rag = get_rag_engine()
+        rag_result = rag.clear_all()
+        
+        llm = get_llm_engine()
+        llm.clear_history()
+        
+        # Clear uploads folder
+        for file in config.UPLOADS_DIR.iterdir():
+            if file.is_file():
+                file.unlink()
+        
+        return {"status": "success", "message": "All data cleared"}
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/clear-chat")
+async def clear_chat_history():
+    """Clear only conversation history, keep documents indexed."""
+    try:
+        llm = get_llm_engine()
+        llm.clear_history()
+        
+        return {"status": "success", "message": "Chat history cleared"}
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/voices")
+async def get_voices():
+    """Get available TTS voices."""
+    try:
+        tts = get_tts_engine()
+        voices = tts.get_available_voices()
+        return {"voices": voices, "default": config.KOKORO_VOICE}
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+if __name__ == "__main__":
+    uvicorn.run(
+        "app:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=True
+    )

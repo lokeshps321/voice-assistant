@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voice Assistant</title>
+
+    <!-- Fonts: Inter (local for offline) -->
+    <link rel="stylesheet" href="{{ url_for('static', path='fonts/fonts.css') }}">
+
+    <!-- Icons: Phosphor (local for offline) -->
+    <link rel="stylesheet"
+        href="{{ url_for('static', path='node_modules/@phosphor-icons/web/src/regular/style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', path='node_modules/@phosphor-icons/web/src/bold/style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', path='node_modules/@phosphor-icons/web/src/fill/style.css') }}">
+
+    <!-- Styles -->
+    <link rel="stylesheet" href="{{ url_for('static', path='css/styles.css') }}">
+</head>
+
+<body class="dark-theme">
+
+    <div class="app-layout">
+
+        <!-- Sidebar -->
+        <aside class="sidebar" id="sidebar">
+            <div class="sidebar-header">
+                <div class="logo">
+                    <i class="ph-fill ph-waves"></i>
+                    <span>Assistant</span>
+                </div>
+            </div>
+
+            <div class="sidebar-content">
+                <div class="section-title">Documents</div>
+                <div class="document-list" id="documentList">
+                    <!-- Loaded dynamically -->
+                </div>
+            </div>
+
+            <div class="sidebar-footer">
+                <button class="icon-btn" id="settingsToggle" title="Settings">
+                    <i class="ph ph-gear"></i>
+                </button>
+                <div class="status-badge" id="statusIndicator">
+                    <span class="status-dot"></span>
+                    <span class="status-text">Ready</span>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Main Chat Area -->
+        <main class="chat-area">
+
+            <!-- Chat Header (Mobile Toggle) -->
+            <div class="chat-header">
+                <button class="mobile-menu-btn" id="mobileMenuBtn">
+                    <i class="ph ph-list"></i>
+                </button>
+                <span class="header-title">Chat</span>
+            </div>
+
+            <!-- Messages Stream -->
+            <div class="chat-stream" id="chatMessages">
+                <!-- Welcome State -->
+                <div class="welcome-state">
+                    <div class="brand-icon">
+                        <i class="ph-fill ph-sparkle"></i>
+                    </div>
+                    <h1>How can I help you today?</h1>
+                    <p>Upload a document to get started or just start talking.</p>
+                </div>
+            </div>
+
+            <!-- Floating Input Island -->
+            <div class="input-island-container">
+
+                <!-- Audio Visualizer (Hidden by default) -->
+                <canvas id="audioVisualizer" width="300" height="40"></canvas>
+
+                <!-- Input Bar -->
+                <div class="input-bar">
+                    <!-- File Attach -->
+                    <input type="file" id="fileInput" multiple hidden>
+                    <button class="action-btn" id="attachBtn" title="Attach File">
+                        <i class="ph ph-plus"></i>
+                    </button>
+
+                    <!-- Text Input -->
+                    <textarea id="textInput" rows="1" placeholder="Message Assistant..."></textarea>
+
+                    <!-- Voice / Stop / Send Buttons -->
+                    <div class="action-group">
+                        <button class="action-btn stop-btn hidden" id="stopButton" title="Stop Speaking">
+                            <i class="ph-fill ph-stop"></i>
+                        </button>
+                        <button class="action-btn" id="pttButton" title="Hold to Speak (or press Spacebar)">
+                            <i class="ph-fill ph-microphone"></i>
+                        </button>
+                        <button class="action-btn primary" id="sendButton">
+                            <i class="ph-fill ph-arrow-up"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="input-footer">
+                    <span>AI can make mistakes. Check important info.</span>
+                    <span class="hint-text">Press Spacebar to record</span>
+                </div>
+            </div>
+
+        </main>
+
+        <!-- Settings Modal -->
+        <div class="settings-drawer" id="settingsPanel">
+            <div class="drawer-header">
+                <h3>Settings</h3>
+                <button class="close-btn" id="closeSettings"><i class="ph ph-x"></i></button>
+            </div>
+            <div class="drawer-content">
+                <div class="setting-group">
+                    <label>Voice</label>
+                    <select id="voiceSelect"></select>
+                </div>
+                <div class="setting-group checkbox-row">
+                    <input type="checkbox" id="autoSpeak" checked>
+                    <label for="autoSpeak">Auto-speak responses</label>
+                </div>
+                <div class="setting-group checkbox-row">
+                    <input type="checkbox" id="useRag" checked>
+                    <label for="useRag">Use Knowledge Base (RAG)</label>
+                </div>
+                <button class="secondary-btn" id="clearChatBtn">Clear Chat Only</button>
+                <button class="danger-btn" id="clearAllBtn">Clear All History</button>
+            </div>
+        </div>
+
+    </div>
+
+    <script src="{{ url_for('static', path='js/app.js') }}"></script>
+</body>
+
+</html>

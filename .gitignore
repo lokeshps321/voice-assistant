@@ -1,0 +1,36 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Project specific - large folders
+vectorstore/
+uploads/
+data/
+
+# Models (too large for git)
+*.pt
+*.pth
+*.bin
+*.onnx
+
+# Environment
+.env
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test files
+test_*.txt
