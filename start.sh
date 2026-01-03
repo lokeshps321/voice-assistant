@@ -27,6 +27,14 @@ if ! pgrep -x "ollama" > /dev/null; then
     sleep 2
 fi
 
+# Set LD_LIBRARY_PATH to include NVIDIA libraries installed in the venv
+# This is required for faster-whisper (ctranslate2) to find cuDNN/cuBLAS
+VENV_NVIDIA_PATH="$SCRIPT_DIR/venv/lib/python3.10/site-packages/nvidia"
+if [ -d "$VENV_NVIDIA_PATH" ]; then
+    export LD_LIBRARY_PATH=$(find "$VENV_NVIDIA_PATH" -name "lib" -type d | tr '\n' ':')$LD_LIBRARY_PATH
+    echo "[INFO] GPU library paths configured"
+fi
+
 echo ""
 echo "🎤 Starting Voice Assistant..."
 echo "   Open http://localhost:8000 in your browser"

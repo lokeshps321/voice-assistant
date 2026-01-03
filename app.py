@@ -14,6 +14,8 @@ from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 import uvicorn
+import time
+import asyncio
 
 import config
 from modules.stt import get_stt_engine
@@ -64,29 +66,38 @@ async def startup_event():
         rag = get_rag_engine()
         print("[OK] RAG engine ready")
         
-        # AUTO-INDEX: Index all files in the data folder on startup
-        data_files = list(config.DATA_DIR.glob("*"))
-        if data_files:
-            print("[INFO] Found {} files in data folder, indexing...".format(len(data_files)))
-            for file_path in data_files:
-                if file_path.is_file() and file_path.suffix.lower() in config.SUPPORTED_EXTENSIONS:
-                    try:
-                        result = rag.add_file(str(file_path))
-                        if result.get("status") == "success":
-                            print("  [OK] Indexed: {}".format(file_path.name))
-                        else:
-                            print("  [WARN] Failed: {} - {}".format(file_path.name, result.get('error', 'Unknown')))
-                    except Exception as e:
-                        print("  [WARN] Error indexing {}: {}".format(file_path.name, e))
-            print("[INFO] Auto-indexing complete")
-        else:
-            print("[INFO] No files in data folder to index")
+        # AUTO-INDEX: Run in background so server starts instantly
+        asyncio.create_task(_auto_index_background(rag))
             
     except Exception as e:
         print("[WARN] RAG engine error: {}".format(e))
     
     print("\n[INFO] Voice Assistant is ready!")
     print("[INFO] Open http://localhost:8000 in your browser\n")
+
+
+async def _auto_index_background(rag):
+    """Background task to index files without blocking startup."""
+    data_files = list(config.DATA_DIR.glob("*"))
+    if not data_files:
+        print("[INFO] No files in data folder to index")
+        return
+
+    print("[INFO] Found {} files in data folder, indexing in background...".format(len(data_files)))
+    for file_path in data_files:
+        if file_path.is_file() and file_path.suffix.lower() in config.SUPPORTED_EXTENSIONS:
+            try:
+                result = await asyncio.to_thread(rag.add_file, str(file_path))
+                if result.get("status") == "success":
+                    print("  [OK] Indexed: {}".format(file_path.name))
+                elif result.get("status") == "skipped":
+                    # Status is skipped when metadata/hash matches
+                    pass
+                else:
+                    print("  [WARN] Failed: {} - {}".format(file_path.name, result.get('error', 'Unknown')))
+            except Exception as e:
+                print("  [WARN] Error indexing {}: {}".format(file_path.name, e))
+    print("[INFO] Auto-indexing complete")
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -129,8 +140,11 @@ async def transcribe_audio(audio: UploadFile = File(...)):
         
         try:
             # Use faster-whisper's file transcription (handles format conversion)
+            stt_start = time.perf_counter()
             stt = get_stt_engine()
             text = stt.transcribe_file(temp_path)
+            stt_duration = time.perf_counter() - stt_start
+            print(f"[TIME] STT: {stt_duration:.2f}s")
             
             if not text or not text.strip():
                 print("Warning: Empty transcription result")
@@ -235,7 +249,7 @@ async def chat(message: str = Form(...), use_rag: bool = Form(True)):
                 
                 if recent_context:
                     # Combine previous context with current query
-                    context_text = " ".join(recent_context[-2:])  # Use last 2 context items
+                    context_text = " ".join(recent_context[-2:])
                     search_query = f"{context_text} {message}"
                     print(f"[DEBUG] Follow-up detected. Enhanced query: {search_query[:100]}")
                     # Get more results for follow-ups to find relevant content
@@ -249,7 +263,10 @@ async def chat(message: str = Form(...), use_rag: bool = Form(True)):
                     print(f"[DEBUG] Specific topic detected, using direct query: {message}")
             
             # Perform search
+            rag_start = time.perf_counter()
             results = rag.search(search_query, top_k=top_k)
+            rag_duration = time.perf_counter() - rag_start
+            print(f"[TIME] RAG Search: {rag_duration:.2f}s")
             
             # If no results and it's a follow-up, try searching with just the message
             if not results and (is_followup or is_vague):
@@ -260,8 +277,11 @@ async def chat(message: str = Form(...), use_rag: bool = Form(True)):
             if results:
                 # Use lenient threshold for follow-ups (1.4), moderate for new questions (1.15)
                 # Lower = stricter, higher = more lenient
+                context_start = time.perf_counter()
                 threshold = 1.4 if (is_followup or is_vague) else 1.15
                 context = rag.get_context(search_query, top_k=top_k, relevance_threshold=threshold)
+                context_duration = time.perf_counter() - context_start
+                print(f"[TIME] RAG Context Prep: {context_duration:.2f}s")
                 sources = list(set([
                     doc.metadata.get('file_name', 'Unknown')
                     for doc, _ in results
@@ -271,7 +291,10 @@ async def chat(message: str = Form(...), use_rag: bool = Form(True)):
                 print(f"[DEBUG] No results found for query: {search_query}")
         
         # Get response from LLM
+        llm_start = time.perf_counter()
         response = llm.chat(message, context=context)
+        llm_duration = time.perf_counter() - llm_start
+        print(f"[TIME] LLM Chat: {llm_duration:.2f}s")
         
         return {
             "response": response,
@@ -343,8 +366,11 @@ async def chat_stream(message: str = Form(...), use_rag: bool = Form(True)):
         
         if results:
             # Use lenient threshold for follow-ups (1.4), moderate for new questions (1.15)
+            context_start = time.perf_counter()
             threshold = 1.4 if (is_followup or is_vague) else 1.15
             context = rag.get_context(search_query, top_k=top_k, relevance_threshold=threshold)
+            context_duration = time.perf_counter() - context_start
+            print(f"[TIME] RAG Context Prep: {context_duration:.2f}s")
             sources = list(set([
                 doc.metadata.get('file_name', 'Unknown')
                 for doc, _ in results
@@ -445,6 +471,18 @@ async def websocket_chat(websocket: WebSocket):
     finally:
         await websocket.close()
 
+@app.websocket("/ws/transcribe")
+async def websocket_transcribe(websocket: WebSocket):
+    """Dummy endpoint to stop 403 errors from phantom frontend calls."""
+    await websocket.accept()
+    try:
+        while True:
+            await websocket.receive_text()
+    except:
+        pass
+    finally:
+        await websocket.close()
+
 @app.post("/speak")
 async def text_to_speech(text: str = Form(...), voice: str = Form(None)):
     """
@@ -453,8 +491,11 @@ async def text_to_speech(text: str = Form(...), voice: str = Form(None)):
     Returns audio as WAV file.
     """
     try:
+        tts_start = time.perf_counter()
         tts = get_tts_engine()
         audio_bytes = tts.synthesize(text, voice=voice)
+        tts_duration = time.perf_counter() - tts_start
+        print(f"[TIME] TTS: {tts_duration:.2f}s")
         
         if not audio_bytes:
             raise HTTPException(status_code=500, detail="TTS synthesis failed")
@@ -467,6 +508,46 @@ async def text_to_speech(text: str = Form(...), voice: str = Form(None)):
         
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/speak-stream")
+async def text_to_speech_stream(text: str = Form(...), voice: str = Form(None)):
+    """
+    Stream TTS sentence by sentence for lower perceived latency.
+    Returns audio chunks as multipart response.
+    """
+    import re
+    
+    def split_into_sentences(text: str) -> list:
+        """Split text into sentences for streaming."""
+        # Split on sentence endings but keep the punctuation
+        sentences = re.split(r'(?<=[.!?])\s+', text.strip())
+        return [s.strip() for s in sentences if s.strip()]
+    
+    async def generate_audio_chunks():
+        """Generate and yield audio chunks for each sentence."""
+        tts = get_tts_engine()
+        sentences = split_into_sentences(text)
+        
+        for i, sentence in enumerate(sentences):
+            if not sentence:
+                continue
+            
+            tts_start = time.perf_counter()
+            audio_bytes = await asyncio.to_thread(tts.synthesize, sentence, voice)
+            tts_duration = time.perf_counter() - tts_start
+            print(f"[STREAM TTS] Sentence {i+1}/{len(sentences)}: {tts_duration:.2f}s")
+            
+            if audio_bytes:
+                # Yield audio with length header for frontend to parse
+                length_bytes = len(audio_bytes).to_bytes(4, 'big')
+                yield length_bytes + audio_bytes
+    
+    return StreamingResponse(
+        generate_audio_chunks(),
+        media_type="application/octet-stream",
+        headers={"X-Streaming-TTS": "true"}
+    )
 
 
 # Background upload status tracking
@@ -489,6 +570,13 @@ async def upload_file(file: UploadFile = File(...)):
         # Save file immediately
         file_path = config.UPLOADS_DIR / file.filename
         content = await file.read()
+        
+        # Check file size to prevent OOM
+        if len(content) > config.MAX_UPLOAD_SIZE:
+            raise HTTPException(
+                status_code=413, 
+                detail=f"File too large. Maximum size is {config.MAX_UPLOAD_SIZE // (1024*1024)}MB."
+            )
         
         with open(file_path, 'wb') as f:
             f.write(content)

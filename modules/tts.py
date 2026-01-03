@@ -10,8 +10,9 @@ import config
 
 def _naturalize_text(text: str) -> str:
     """
-    Add natural speech patterns like pauses, filler words, and emphasis.
+    Add natural speech patterns like pauses and emphasis.
     Makes TTS output sound more human-like and conversational.
+    NOTE: Filler words removed to match LLM's direct style.
     """
     if not text or len(text) < 20:
         return text
@@ -20,40 +21,15 @@ def _naturalize_text(text: str) -> str:
     if text.startswith(("Sorry", "Hi!", "Hello", "Hi there")):
         return text
     
-    # Starting fillers (more variety, 40% chance)
-    start_fillers = [
-        "Well, ", "So, ", "Alright, ", "Okay so, ", 
-        "Hmm, ", "Let me explain... ", "Right, so ", ""
-    ]
-    
-    if random.random() < 0.4:
-        filler = random.choice(start_fillers)
-        if filler:
-            text = filler + text[0].lower() + text[1:]
-    
     # Split into sentences for processing
     sentences = text.split('. ')
     
     if len(sentences) >= 2:
-        # Add thinking pause after first sentence (50% chance)
-        if random.random() < 0.5:
+        # Add thinking pause after first sentence (30% chance)
+        if random.random() < 0.3:
             sentences[0] = sentences[0] + "..."
-        
-        # Add connector between sentences (30% chance)
-        connectors = [" And ", " Also, ", " Now, ", " "]
-        if random.random() < 0.3 and len(sentences) > 1:
-            connector = random.choice(connectors)
-            sentences[1] = connector + sentences[1][0].lower() + sentences[1][1:] if sentences[1] else sentences[1]
     
     text = '. '.join(sentences)
-    
-    # Add emphasis to certain words (makes speech more expressive)
-    emphasis_words = {
-        'very': 'very',
-        'really': 'really', 
-        'important': 'important',
-        'key': 'key'
-    }
     
     # Clean up any double spaces or weird punctuation
     text = text.replace('..  ', '... ').replace('  ', ' ')

@@ -3,6 +3,7 @@
 import io
 import re
 import numpy as np
+import time
 from faster_whisper import WhisperModel
 import config
 
@@ -22,13 +23,14 @@ class SpeechToText:
     def __init__(self):
         """Initialize the Whisper model."""
         if SpeechToText._model is None:
-            print("[INFO] Loading Whisper {} model...".format(config.WHISPER_MODEL))
+            print(f"[INFO] Loading Whisper {config.WHISPER_MODEL} model on {config.WHISPER_DEVICE} ({config.WHISPER_COMPUTE_TYPE})...")
+                
             SpeechToText._model = WhisperModel(
                 config.WHISPER_MODEL,
                 device=config.WHISPER_DEVICE,
                 compute_type=config.WHISPER_COMPUTE_TYPE
             )
-            print("[OK] Whisper model loaded")
+            print(f"[OK] Whisper model loaded (Device: {SpeechToText._model.model.device})")
     
     def transcribe(self, audio_bytes: bytes, sample_rate: int = 16000) -> str:
         """
@@ -79,7 +81,8 @@ class SpeechToText:
             
             # Combine all segments
             text_parts = []
-            for segment in segments:
+            seg_start = time.perf_counter()
+            for i, segment in enumerate(segments):
                 segment_text = segment.text.strip()
                 if segment_text:
                     text_parts.append(segment_text)
@@ -148,6 +151,7 @@ class SpeechToText:
             "stream lit": "Streamlit",
             "stream lead": "Streamlit",
             "x p": "XP",
+            "crumb": "Scrum",
         }
         
         result = text
@@ -168,14 +172,19 @@ class SpeechToText:
             Transcribed text string
         """
         try:
+            seg_start = time.perf_counter()
             segments, info = self._model.transcribe(
                 file_path,
-                beam_size=5,
+                beam_size=1,
                 language="en",
                 vad_filter=True
             )
             
-            text = " ".join([segment.text.strip() for segment in segments])
+            text_parts = []
+            for segment in segments:
+                text_parts.append(segment.text.strip())
+            
+            text = " ".join(text_parts)
             return text.strip()
             
         except Exception as e:

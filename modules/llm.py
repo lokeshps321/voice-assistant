@@ -38,6 +38,54 @@ class LLMEngine:
         self.system_prompt = config.SYSTEM_PROMPT
         self.conversation_history = []
     
+    def _build_prompt(self, message: str, context: str, sentence_count: str, closing: str, is_followup: bool = False) -> str:
+        """
+        Build the enhanced prompt for the LLM.
+        Shared between chat() and chat_stream() for consistency.
+        """
+        if is_followup:
+            return f"""Reference content from uploaded syllabus:
+{context}
+
+Previous conversation context is available above. The student is asking a follow-up question about the topic we were just discussing.
+
+Current question: {message}
+
+CRITICAL INSTRUCTIONS:
+- You MUST answer ONLY using the information provided in the reference content above.
+- This is a follow-up question - continue explaining the same topic from the previous conversation.
+- SYNTHESIZE: Combine all relevant details from the reference content into a single, cohesive explanation.
+- HELPFUL FALLBACK: If the question cannot be answered perfectly, but there is RELATED information in the reference content, explain that related information clearly and mention that the specific detail is missing.
+- DO NOT use any knowledge from your training data or general knowledge.
+- Provide a friendly, conversational answer ({sentence_count} sentences) like a helpful teacher continuing to explain to students.
+- NO FILLER WORDS: Do not start your response with "Okay", "So", "Well", or "Okay so then". Start directly with the information.
+- DO NOT use emojis, symbols, or special characters.
+- If NO related information exists at all in the context, respond: "Sorry, that's not in the syllabus!"
+- NEVER mention document examples like \"Chapter\", \"Figure\", \"Table\", \"Page numbers\", or filenames (\"chap01\", \"F1\", \"file1\"). Explain in your own words.
+- End your answer with: "{closing}"
+- Write as if you're having a friendly conversation with a student.
+"""
+        else:
+            return f"""Reference content from uploaded syllabus:
+{context}
+
+Question: {message}
+
+CRITICAL INSTRUCTIONS:
+- You MUST answer ONLY using the information provided in the reference content above.
+- SYNTHESIZE: Research all parts of the provided context and combine them into a complete, comprehensive answer. 
+- HELPFUL FALLBACK: If the question cannot be answered perfectly, but there is RELATED information in the reference content, explain that related information clearly and mention that the specific detail is missing.
+- DO NOT use any knowledge from your training data or general knowledge.
+- Provide a friendly, conversational answer ({sentence_count} sentences) like a helpful teacher explaining to students.
+- NO FILLER WORDS: Do not start your response with "Okay", "So", "Well", or "Okay so then". Start directly with the information.
+- DO NOT use emojis, symbols, or special characters.
+- If NO related information exists at all in the context, respond: "Sorry, that's not in the syllabus!"
+- NEVER mention document examples like \"Chapter\", \"Figure\", \"Table\", \"Page numbers\", or filenames (\"chap01\", \"F1\", \"file1\"). Explain in your own words.
+- End your answer with: "{closing}"
+- Write as if you're having a friendly conversation with a student.
+"""
+    
+    
     def chat(self, message: str, context: str = None, detailed: bool = False) -> str:
         """
         Send a message to the LLM and get a response.
@@ -69,64 +117,27 @@ class LLMEngine:
                                'describe', 'elaborate', 'in detail', 'detailed']
             
             if detailed or any(kw in message_lower for kw in complex_keywords):
-                sentence_count = "5-8"
-                tokens = 250
+                sentence_count = config.LLM_DETAILED_SENTENCE_COUNT
+                tokens = config.LLM_DETAILED_TOKENS
             else:
-                sentence_count = "2-4"
-                tokens = 120
+                sentence_count = config.LLM_DEFAULT_SENTENCE_COUNT
+                tokens = config.LLM_DEFAULT_TOKENS
             
             # Check if this is a follow-up question
             is_followup = any(kw in message.lower() for kw in [
                 'explain', 'further', 'more', 'elaborate', 'detail', 'example', 'another'
             ]) and len(self.conversation_history) > 0
             
-            # Build the prompt - STRICT DOCUMENT-ONLY approach with human-like tone
-            if is_followup:
-                enhanced_message = f"""Reference content from uploaded syllabus:
-{context}
-
-Previous conversation context is available above. The student is asking a follow-up question about the topic we were just discussing.
-
-Current question: {message}
-
-CRITICAL INSTRUCTIONS:
-- You MUST answer ONLY using the information provided in the reference content above
-- This is a follow-up question - continue explaining the same topic from the previous conversation
-- DO NOT use any knowledge from your training data or general knowledge
-- If the question CAN be answered from the reference content, provide a friendly, conversational answer ({sentence_count} sentences) like a helpful teacher continuing to explain to students
-- Write naturally and conversationally - avoid robotic or overly formal language
-- DO NOT use emojis, symbols, or special characters in your response
-- If the question CANNOT be answered from the reference content, you MUST respond with: "Sorry, that's not in the syllabus!"
-- DO NOT make assumptions or infer information not explicitly stated in the documents
-- NEVER mention Figure numbers (like Figure 2.4), Table numbers, Page numbers, Chapter numbers, or any document structure references - just explain the concept
-- End your answer with: "{closing}"
-- Write as if you're having a friendly conversation with a student"""
-            else:
-                enhanced_message = f"""Reference content from uploaded syllabus:
-{context}
-
-Question: {message}
-
-CRITICAL INSTRUCTIONS:
-- You MUST answer ONLY using the information provided in the reference content above
-- DO NOT use any knowledge from your training data or general knowledge
-- If the question CAN be answered from the reference content, provide a friendly, conversational answer ({sentence_count} sentences) like a helpful teacher explaining to students
-- Write naturally and conversationally - avoid robotic or overly formal language
-- DO NOT use emojis, symbols, or special characters in your response
-- If the question CANNOT be answered from the reference content, you MUST respond with: "Sorry, that's not in the syllabus!"
-- DO NOT make assumptions or infer information not explicitly stated in the documents
-- NEVER mention Figure numbers (like Figure 2.4), Table numbers, Page numbers, Chapter numbers, or any document structure references - just explain the concept
-- End your answer with: "{closing}"
-- Write as if you're having a friendly conversation with a student"""
+            # Build the prompt using shared helper
+            enhanced_message = self._build_prompt(message, context, sentence_count, closing, is_followup)
             
             # Build messages list
             messages = [
                 {"role": "system", "content": self.system_prompt}
             ]
             
-            # Add conversation history (last 12 messages for better context)
-            # This helps with follow-up questions
-            recent_history = self.conversation_history[-12:]
+            # Add conversation history (minimal for speed)
+            recent_history = self.conversation_history[-6:]
             messages.extend(recent_history)
             
             # Add current message
@@ -156,9 +167,13 @@ CRITICAL INSTRUCTIONS:
                 "]+", flags=re.UNICODE)
             assistant_message = emoji_pattern.sub('', assistant_message).strip()
             
-            # Conversation history disabled - each question is independent
-            # self.conversation_history.append({"role": "user", "content": message})
-            # self.conversation_history.append({"role": "assistant", "content": assistant_message})
+            # Store conversation history for follow-up questions
+            self.conversation_history.append({"role": "user", "content": message})
+            self.conversation_history.append({"role": "assistant", "content": assistant_message})
+            
+            # Keep history minimal for speed (last 3 exchanges = 6 messages)
+            if len(self.conversation_history) > 6:
+                self.conversation_history = self.conversation_history[-6:]
             
             return assistant_message
             
@@ -205,7 +220,8 @@ CRITICAL INSTRUCTIONS:
 - You MUST answer ONLY using the information provided in the reference content above
 - This is a follow-up question - continue explaining the same topic from the previous conversation
 - DO NOT use any knowledge from your training data or general knowledge
-- If the question CAN be answered from the reference content, provide a friendly, conversational answer (3-5 sentences) like a helpful teacher continuing to explain to students
+- Provide a friendly, conversational answer (3-5 sentences) like a helpful teacher continuing to explain to students
+- NO FILLER WORDS: Do not start your response with "Okay", "So", "Well", or "Okay so then". Start directly with the information.
 - Write naturally and conversationally - avoid robotic or overly formal language
 - DO NOT use emojis, symbols, or special characters in your response
 - If the question CANNOT be answered from the reference content, you MUST respond with: "Sorry, that's not in the syllabus!"
@@ -222,7 +238,8 @@ Question: {message}
 CRITICAL INSTRUCTIONS:
 - You MUST answer ONLY using the information provided in the reference content above
 - DO NOT use any knowledge from your training data or general knowledge
-- If the question CAN be answered from the reference content, provide a friendly, conversational answer (3-5 sentences) like a helpful teacher explaining to students
+- Provide a friendly, conversational answer (3-5 sentences) like a helpful teacher explaining to students
+- NO FILLER WORDS: Do not start your response with "Okay", "So", "Well", or "Okay so then". Start directly with the information.
 - Write naturally and conversationally - avoid robotic or overly formal language
 - DO NOT use emojis, symbols, or special characters in your response
 - If the question CANNOT be answered from the reference content, you MUST respond with: "Sorry, that's not in the syllabus!"

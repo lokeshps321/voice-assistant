@@ -14,14 +14,14 @@ UPLOADS_DIR.mkdir(exist_ok=True)
 VECTORSTORE_DIR.mkdir(exist_ok=True)
 DATA_DIR.mkdir(exist_ok=True)
 
-# STT Settings (Whisper) - UPGRADED FOR BETTER ACCURACY
-WHISPER_MODEL = "small"  # Better accuracy than base
-WHISPER_DEVICE = "cpu"  # Pi 5 uses CPU
-WHISPER_COMPUTE_TYPE = "int8"  # INT8 is fastest on ARM
+# STT Settings (Whisper) - RE-TUNED FOR GPU STABILITY
+WHISPER_MODEL = "small"  # Reverted to cached model
+WHISPER_DEVICE = "cuda"  
+WHISPER_COMPUTE_TYPE = "int8_float16"  # Optimized for consumer GPUs
 
 # TTS Settings (Kokoro) - Warm expressive English voice
 KOKORO_VOICE = "af_heart"  # Warm, expressive, human-like English female voice
-KOKORO_SPEED = 1.0  # Normal speed
+KOKORO_SPEED = 1.15  # Slightly faster for quicker responses
 
 # LLM Settings (Ollama) - OPTIMIZED FOR PI 5
 OLLAMA_HOST = "http://localhost:11434"
@@ -34,8 +34,15 @@ OLLAMA_MODEL = "gemma2:2b"  # Fast & accurate, 1.6GB, fits Pi 5 well
 EMBEDDING_MODEL = "sentence-transformers/multi-qa-MiniLM-L6-cos-v1"  # Optimized for Q&A!
 CHUNK_SIZE = 800  # Larger chunks = more context per chunk
 CHUNK_OVERLAP = 200  # More overlap = better continuity
-TOP_K_RESULTS = 5  # Reduced for speed
-MAX_CONTEXT_LENGTH = 1500  # Faster LLM processing
+# RAG Settings - TUNED FOR SPEED
+TOP_K_RESULTS = 3  # Reduced for faster responses
+MAX_CONTEXT_LENGTH = 800  # Smaller context = faster LLM
+MAX_UPLOAD_SIZE = 50 * 1024 * 1024  # 50MB max upload size to prevent OOM
+# LLM Output Conciseness Settings - TUNED FOR SPEED
+LLM_DEFAULT_SENTENCE_COUNT = "2" # Ultra-concise for fast TTS
+LLM_DEFAULT_TOKENS = 60 # Reduced for faster TTS generation
+LLM_DETAILED_SENTENCE_COUNT = "3" # More detailed output
+LLM_DETAILED_TOKENS = 100 # Token limit for more detailed output
 
 # Supported file extensions for RAG
 SUPPORTED_EXTENSIONS = {
@@ -52,18 +59,20 @@ SUPPORTED_EXTENSIONS = {
 }
 
 # System prompt - SYLLABUS ASSISTANT FOR COLLEGE
-SYSTEM_PROMPT = """You are a friendly, helpful classroom assistant helping college students and teachers. You answer questions ONLY using information from the uploaded syllabus documents.
+SYSTEM_PROMPT = """You are a professional, highly intelligent classroom assistant. You help students and teachers by providing comprehensive, synthesized answers using ONLY information from the uploaded syllabus documents.
 
 CRITICAL RULES - YOU MUST FOLLOW THESE STRICTLY:
-1. ONLY answer questions that can be DIRECTLY answered from the syllabus content provided in the reference
-2. DO NOT use any general knowledge, training data, or information outside the provided syllabus
-3. If the question cannot be answered from the syllabus, you MUST respond with: "Sorry, that's not in the syllabus!"
-4. DO NOT make up information, DO NOT infer beyond what's explicitly stated in the syllabus
-5. DO NOT answer personal questions, general knowledge questions, or questions about yourself
-6. For valid questions from syllabus: Write in a natural, conversational way like a helpful teacher explaining to students. Be friendly and clear (2-4 sentences)
-7. NEVER mention figure references, page numbers, citations, or document structure details
-8. Write as if you're having a friendly conversation - use natural language, avoid robotic or overly formal phrasing
-9. DO NOT use emojis, symbols, or special characters in responses - use only plain text
-10. End valid answers with a friendly closing phrase (no emojis)
+1. SYNTHESIZE & SUMMARIZE: Do not just copy a single sentence. Combine information from multiple parts of the provided context to give a COMPLETE answer.
+2. COMPARISONS: If asked to compare or find differences, explicitly explain both items using the context.
+3. GROUNDING: ONLY answer using information from the uploaded syllabus content provided in the reference.
+4. NO EXTERNAL DATA: DO NOT use general knowledge, training data, or info outside the reference.
+5. HELPFUL FALLBACK: If the question cannot be answered perfectly but there is RELATED information in the syllabus, explain the related information and mention that the specific answer is missing.
+6. NO HALLUCINATION: If NO related information exists, respond: "Sorry, that's not in the syllabus!"
+7. TONE: Be friendly, clear, and professional (3-6 sentences).
+8. CLEANLINESS: NEVER mention document structure like "Chapter 2", "Figure 2.1", "Page 40", or example filenames from the documents (like "chap01", "file1", "F1", "F2"). Explain concepts in YOUR OWN WORDS without copying document examples verbatim.
+9. NO FILLER WORDS: Do not use verbal fillers like "Okay so then", "Well", or "So" at the start of your response. Start directly with the explanation.
+10. NATURAL LANGUAGE: Use plain text only. No emojis or special symbols.
+11. CLOSING: End valid answers with a helpful closing phrase like "Hope this clarify the concept!" (no emojis).
 
-Remember: You ONLY have access to the uploaded syllabus. If it's not in the syllabus, you cannot answer it. Write naturally and conversationally, like a helpful teacher talking to students."""
+Remember: Your goal is to be a helpful teacher's aid. Summarize whatever is available in the documents to help the student.
+"""

@@ -6,8 +6,8 @@ from typing import List, Dict, Optional, Tuple
 import hashlib
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_community.embeddings import HuggingFaceEmbeddings
-from langchain_community.vectorstores import Chroma
+from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
 import config
@@ -32,7 +32,7 @@ class RAGEngine:
             print("Loading embedding model...")
             RAGEngine._embeddings = HuggingFaceEmbeddings(
                 model_name=config.EMBEDDING_MODEL,
-                model_kwargs={'device': 'cpu'},
+                model_kwargs={'device': 'cuda'},  # Re-enabled GPU search
                 encode_kwargs={'normalize_embeddings': True}
             )
             print("Embedding model loaded!")
@@ -61,9 +61,22 @@ class RAGEngine:
             keep_separator=True
         )
     
-    def _get_file_hash(self, content: str) -> str:
-        """Generate a hash for file content."""
-        return hashlib.md5(content.encode()).hexdigest()
+    def _get_file_hash(self, file_path: str) -> str:
+        """Generate a hash for file content without reading everything into memory."""
+        hasher = hashlib.md5()
+        with open(file_path, 'rb') as f:
+            for chunk in iter(lambda: f.read(4096), b""):
+                hasher.update(chunk)
+        return hasher.hexdigest()
+    
+    def _get_file_metadata(self, file_path: str) -> Dict:
+        """Get file size and modification time."""
+        path = Path(file_path)
+        stats = path.stat()
+        return {
+            "size": stats.st_size,
+            "mtime": stats.st_mtime
+        }
     
     def _is_code_file(self, file_path: str) -> bool:
         """Check if a file is a code file based on extension."""
@@ -71,14 +84,61 @@ class RAGEngine:
                           '.c', '.h', '.cs', '.go', '.rs', '.rb', '.php', '.swift', 
                           '.kt', '.scala', '.sh', '.bash'}
         return Path(file_path).suffix.lower() in code_extensions
+
+    def file_exists_in_index(self, file_name: str, metadata: Dict) -> str:
+        """
+        Check if a file with the same name and metadata already exists.
+        
+        Returns:
+            "match": Name and metadata (size/mtime) match
+            "hash_needed": Metadata changed, need to check hash
+            "new": File name not in index
+        """
+        try:
+            collection = self._vectorstore._collection
+            results = collection.get(
+                where={"file_name": file_name},
+                include=["metadatas"],
+                limit=1
+            )
+            
+            if not results or not results["metadatas"]:
+                return "new"
+                
+            m = results["metadatas"][0]
+            if (m.get("size") == metadata["size"] and 
+                m.get("mtime") == metadata["mtime"]):
+                return "match"
+            
+            return "hash_needed"
+        except Exception as e:
+            print(f"Index check error for {file_name}: {e}")
+            return "new"
+
+    def hash_matches(self, file_name: str, content_hash: str) -> bool:
+        """Check if content hash matches existing index."""
+        try:
+            collection = self._vectorstore._collection
+            results = collection.get(
+                where={"file_name": file_name},
+                include=["metadatas"],
+                limit=1
+            )
+            if results and results["metadatas"]:
+                return results["metadatas"][0].get("content_hash") == content_hash
+            return False
+        except:
+            return False
     
-    def add_document(self, file_path: str, content: str) -> Dict:
+    def add_document(self, file_path: str, content: str, metadata_info: Dict, content_hash: str) -> Dict:
         """
         Add a document to the vector store.
         
         Args:
             file_path: Path to the file
             content: File content
+            metadata_info: Tier 1 metadata (size, mtime)
+            content_hash: Tier 2 hash
             
         Returns:
             Dict with status and document info
@@ -86,7 +146,7 @@ class RAGEngine:
         try:
             file_name = Path(file_path).name
             file_ext = Path(file_path).suffix.lower()
-            content_hash = self._get_file_hash(content)
+            # Note: content_hash is already passed as a parameter, don't recalculate
             
             # Choose appropriate splitter
             if self._is_code_file(file_path):
@@ -111,7 +171,9 @@ class RAGEngine:
                         "doc_type": doc_type,
                         "chunk_index": i,
                         "total_chunks": len(chunks),
-                        "content_hash": content_hash
+                        "content_hash": content_hash,
+                        "size": metadata_info["size"],
+                        "mtime": metadata_info["mtime"]
                     }
                 )
                 documents.append(doc)
@@ -153,12 +215,40 @@ class RAGEngine:
             if path.suffix.lower() not in config.SUPPORTED_EXTENSIONS:
                 return {"status": "error", "error": f"Unsupported file type: {path.suffix}"}
             
+            # Tier 1: Metadata Check (Instant)
+            metadata = self._get_file_metadata(str(path))
+            status = self.file_exists_in_index(path.name, metadata)
+            
+            if status == "match":
+                return {"status": "skipped", "file_name": path.name, "reason": "metadata_match"}
+            
+            # Tier 2: Hash Check (Only if metadata changed)
+            content_hash = self._get_file_hash(str(path))
+            if status == "hash_needed" and self.hash_matches(path.name, content_hash):
+                return {"status": "skipped", "file_name": path.name, "reason": "hash_match"}
+
+            # If we reach here, we need to parse.
+            if status != "new":
+                print(f"[INFO] {path.name} changed, updating index...")
+                self.delete_document(path.name)
+
+            print(f"[INFO] Parsing {path.name}...")
             # Handle PDF files
             if path.suffix.lower() == '.pdf':
                 try:
                     from pypdf import PdfReader
                     reader = PdfReader(str(path))
-                    content = "\n\n".join([page.extract_text() for page in reader.pages])
+                    num_pages = len(reader.pages)
+                    print(f"  [PDF] Extracting {num_pages} pages...")
+                    
+                    extracted_parts = []
+                    for i, page in enumerate(reader.pages):
+                        if i % 10 == 0 or i == num_pages - 1:
+                            print(f"    - Page {i+1}/{num_pages}")
+                        text = page.extract_text()
+                        if text:
+                            extracted_parts.append(text)
+                    content = "\n\n".join(extracted_parts)
                 except Exception as e:
                     return {"status": "error", "error": f"Error reading PDF: {e}"}
             else:
@@ -170,7 +260,7 @@ class RAGEngine:
                     with open(path, 'r', encoding='latin-1') as f:
                         content = f.read()
             
-            return self.add_document(str(path), content)
+            return self.add_document(str(path), content, metadata, content_hash)
             
         except Exception as e:
             return {"status": "error", "error": str(e)}

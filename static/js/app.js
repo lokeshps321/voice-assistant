@@ -431,7 +431,7 @@ async function sendAudioData() {
         } else {
             console.warn('Empty transcription result');
             updateStatus('Ready');
-            addMessage('assistant', 'I couldn\'t hear anything clearly. Please try speaking louder and make sure your microphone is working. Try again!');
+            // Silent failure as requested
         }
     } catch (error) {
         console.error('Transcription error:', error);
@@ -557,13 +557,130 @@ async function getAIResponse(message) {
     }
 }
 
-// ===== Text to Speech =====
+// ===== Text to Speech with Streaming =====
+let audioQueue = [];
+let isPlayingQueue = false;
+
 async function speakText(text) {
     // Stop any currently playing audio first
     stopAudio();
 
     if (!text.trim()) return;
 
+    try {
+        updateStatus('Speaking...');
+        showStopButton();
+        isSpeaking = true;
+        audioQueue = [];
+        isPlayingQueue = false;
+
+        const formData = new FormData();
+        formData.append('text', text);
+        formData.append('voice', voiceSelect.value);
+
+        // Use streaming endpoint
+        const response = await fetch('/speak-stream', {
+            method: 'POST',
+            body: formData
+        });
+
+        if (!response.ok) {
+            throw new Error('TTS streaming failed');
+        }
+
+        const reader = response.body.getReader();
+        let buffer = new Uint8Array(0);
+
+        // Read chunks from stream
+        while (true) {
+            const { done, value } = await reader.read();
+
+            if (done) break;
+
+            // Append new data to buffer
+            const newBuffer = new Uint8Array(buffer.length + value.length);
+            newBuffer.set(buffer);
+            newBuffer.set(value, buffer.length);
+            buffer = newBuffer;
+
+            // Parse audio chunks (4-byte length header + audio data)
+            while (buffer.length >= 4) {
+                const length = new DataView(buffer.buffer, buffer.byteOffset, 4).getUint32(0);
+
+                if (buffer.length < 4 + length) break; // Wait for more data
+
+                // Extract audio chunk
+                const audioData = buffer.slice(4, 4 + length);
+                buffer = buffer.slice(4 + length);
+
+                // Create blob and queue for playback
+                const audioBlob = new Blob([audioData], { type: 'audio/wav' });
+                const audioUrl = URL.createObjectURL(audioBlob);
+                audioQueue.push(audioUrl);
+
+                // Start playing if not already
+                if (!isPlayingQueue) {
+                    playNextInQueue();
+                }
+            }
+        }
+
+        // If no audio was queued (short text), mark as done
+        if (audioQueue.length === 0 && !isPlayingQueue) {
+            isSpeaking = false;
+            hideStopButton();
+            updateStatus('Ready');
+        }
+
+    } catch (error) {
+        console.error('TTS streaming error:', error);
+        // Fallback to non-streaming
+        await speakTextFallback(text);
+    }
+}
+
+function playNextInQueue() {
+    if (audioQueue.length === 0) {
+        isPlayingQueue = false;
+        if (!isSpeaking) {
+            hideStopButton();
+            updateStatus('Ready');
+        }
+        return;
+    }
+
+    isPlayingQueue = true;
+    const audioUrl = audioQueue.shift();
+    currentAudio = new Audio(audioUrl);
+
+    currentAudio.onended = () => {
+        URL.revokeObjectURL(audioUrl);
+        currentAudio = null;
+
+        if (audioQueue.length > 0) {
+            playNextInQueue();
+        } else {
+            isPlayingQueue = false;
+            isSpeaking = false;
+            hideStopButton();
+            updateStatus('Ready');
+        }
+    };
+
+    currentAudio.onerror = () => {
+        URL.revokeObjectURL(audioUrl);
+        currentAudio = null;
+        playNextInQueue(); // Try next chunk
+    };
+
+    currentAudio.play().catch(err => {
+        console.error('Audio play error:', err);
+        playNextInQueue();
+    });
+}
+
+// Fallback to non-streaming TTS
+async function speakTextFallback(text) {
     try {
         const formData = new FormData();
         formData.append('text', text);
@@ -581,9 +698,6 @@ async function speakText(text) {
             currentAudio = new Audio(audioUrl);
             isSpeaking = true;
 
-            updateStatus('Speaking...');
-            showStopButton();
-
             currentAudio.onended = () => {
                 isSpeaking = false;
                 currentAudio = null;
@@ -592,19 +706,12 @@ async function speakText(text) {
                 URL.revokeObjectURL(audioUrl);
             };
 
-            currentAudio.onerror = () => {
-                isSpeaking = false;
-                currentAudio = null;
-                hideStopButton();
-                updateStatus('Ready');
-            };
-
             await currentAudio.play();
-        } else {
-            updateStatus('Ready');
         }
     } catch (error) {
-        console.error('TTS error:', error);
+        console.error('TTS fallback error:', error);
+        isSpeaking = false;
+        hideStopButton();
         updateStatus('Ready');
     }
 }
