@@ -6,6 +6,7 @@ import zipfile
 import tempfile
 import shutil
 import json
+import re
 from pathlib import Path
 from typing import List, Optional
 
@@ -13,6 +14,9 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, Web
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
 import uvicorn
 import time
 import asyncio
@@ -22,6 +26,9 @@ from modules.stt import get_stt_engine
 from modules.tts import get_tts_engine
 from modules.llm import get_llm_engine
 from modules.rag import get_rag_engine
+
+# Rate limiter setup - protects against DoS attacks
+limiter = Limiter(key_func=get_remote_address)
 
 # Initialize FastAPI app
 app = FastAPI(
@@ -33,6 +40,10 @@ app = FastAPI(
 # Mount static files and templates
 app.mount("/static", StaticFiles(directory=str(config.BASE_DIR / "static")), name="static")
 templates = Jinja2Templates(directory=str(config.BASE_DIR / "templates"))
+
+# Attach rate limiter to app
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
 @app.on_event("startup")
@@ -108,12 +119,58 @@ async def home(request: Request):
 
 @app.get("/health")
 async def health_check():
-    """Health check endpoint."""
-    llm = get_llm_engine()
-    return {
+    """Comprehensive health check for all components."""
+    health_status = {
         "status": "healthy",
-        "ollama_connected": llm.check_connection()
+        "components": {}
     }
+    
+    # Check LLM (Ollama)
+    try:
+        llm = get_llm_engine()
+        health_status["components"]["llm"] = {
+            "status": "ok" if llm.check_connection() else "error",
+            "model": config.OLLAMA_MODEL
+        }
+    except Exception as e:
+        health_status["components"]["llm"] = {"status": "error", "error": str(e)}
+        health_status["status"] = "degraded"
+    
+    # Check STT (Whisper)
+    try:
+        stt = get_stt_engine()
+        health_status["components"]["stt"] = {
+            "status": "ok" if stt._model is not None else "error",
+            "model": config.WHISPER_MODEL
+        }
+    except Exception as e:
+        health_status["components"]["stt"] = {"status": "error", "error": str(e)}
+        health_status["status"] = "degraded"
+    
+    # Check TTS (Kokoro)
+    try:
+        tts = get_tts_engine()
+        health_status["components"]["tts"] = {
+            "status": "ok" if tts._pipeline is not None else "error",
+            "voice": config.KOKORO_VOICE
+        }
+    except Exception as e:
+        health_status["components"]["tts"] = {"status": "error", "error": str(e)}
+        health_status["status"] = "degraded"
+    
+    # Check RAG (ChromaDB)
+    try:
+        rag = get_rag_engine()
+        doc_count = len(rag.list_documents())
+        health_status["components"]["rag"] = {
+            "status": "ok",
+            "documents_indexed": doc_count
+        }
+    except Exception as e:
+        health_status["components"]["rag"] = {"status": "error", "error": str(e)}
+        health_status["status"] = "degraded"
+    
+    return health_status
 
 
 @app.post("/transcribe")
@@ -190,7 +247,8 @@ def _expand_query(query: str) -> str:
 
 
 @app.post("/chat")
-async def chat(message: str = Form(...), use_rag: bool = Form(True)):
+@limiter.limit("20/minute")  # Rate limit: 20 requests per minute per IP
+async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(True)):
     """
     Send a message to the assistant.
     
@@ -212,15 +270,8 @@ async def chat(message: str = Form(...), use_rag: bool = Form(True)):
             # Query expansion: Add related terms to improve search
             search_query = _expand_query(message)
             
-            # Detect if this is a follow-up/detail request - EXPANDED list
-            followup_keywords = ['explain more', 'in depth', 'in detail', 'detailed', 'elaborate', 
-                                 'more about', 'tell me more', 'give example', 'example', 
-                                 'another example', 'one more', 'give me another', 'can you give',
-                                 'can you explain', 'explain it', 'explain further', 'further',
-                                 'more info', 'more information', 'what about', 'how about',
-                                 'explain about', 'tell me about', 'describe', 'clarify',
-                                 'detail', 'details', 'specifics', 'specifically']
-            is_followup = any(kw in message.lower() for kw in followup_keywords)
+            # Detect if this is a follow-up/detail request
+            is_followup = any(kw in message.lower() for kw in config.FOLLOWUP_KEYWORDS)
             
             # Also consider short vague queries as follow-ups (less than 6 words)
             is_vague = len(message.split()) < 6 and not any(
@@ -290,12 +341,11 @@ async def chat(message: str = Form(...), use_rag: bool = Form(True)):
             else:
                 print(f"[DEBUG] No results found for query: {search_query}")
         
-        # Get response from LLM
+        # Get response from LLM (async to not block event loop)
         llm_start = time.perf_counter()
-        response = llm.chat(message, context=context)
+        response = await llm.chat_async(message, context=context)
         llm_duration = time.perf_counter() - llm_start
         print(f"[TIME] LLM Chat: {llm_duration:.2f}s")
-        
         return {
             "response": response,
             "sources": sources
@@ -306,7 +356,8 @@ async def chat(message: str = Form(...), use_rag: bool = Form(True)):
 
 
 @app.post("/chat-stream")
-async def chat_stream(message: str = Form(...), use_rag: bool = Form(True)):
+@limiter.limit("20/minute")  # Rate limit: 20 requests per minute per IP
+async def chat_stream(request: Request, message: str = Form(...), use_rag: bool = Form(True)):
     """
     Stream chat response using Server-Sent Events (SSE).
     Returns responses word by word like ChatGPT.
@@ -321,15 +372,8 @@ async def chat_stream(message: str = Form(...), use_rag: bool = Form(True)):
     if use_rag:
         rag = get_rag_engine()
         
-        # Detect follow-up questions (same logic as /chat endpoint) - EXPANDED list
-        followup_keywords = ['explain more', 'in depth', 'in detail', 'detailed', 'elaborate', 
-                             'more about', 'tell me more', 'give example', 'example', 
-                             'another example', 'one more', 'give me another', 'can you give',
-                             'can you explain', 'explain it', 'explain further', 'further',
-                             'more info', 'more information', 'what about', 'how about',
-                             'explain about', 'tell me about', 'describe', 'clarify',
-                             'detail', 'details', 'specifics', 'specifically']
-        is_followup = any(kw in message.lower() for kw in followup_keywords)
+        # Detect follow-up questions (using centralized config)
+        is_followup = any(kw in message.lower() for kw in config.FOLLOWUP_KEYWORDS)
         is_vague = len(message.split()) < 6 and not any(
             keyword in message.lower() for keyword in ['what is', 'define', 'how does', 'who is', 'where is']
         )
@@ -341,7 +385,7 @@ async def chat_stream(message: str = Form(...), use_rag: bool = Form(True)):
                 role = msg.get("role", "")
                 content = msg.get("content", "")
                 if role == "user" and content:
-                    if not any(kw in content.lower() for kw in followup_keywords):
+                    if not any(kw in content.lower() for kw in config.FOLLOWUP_KEYWORDS):
                         recent_context.append(content)
                 elif role == "assistant" and content:
                     recent_context.append(content[:100])
@@ -437,8 +481,15 @@ async def websocket_chat(websocket: WebSocket):
     
     try:
         while True:
-            # Receive message from client
-            data = await websocket.receive_json()
+            # Receive message from client with timeout to prevent memory leaks
+            try:
+                data = await asyncio.wait_for(
+                    websocket.receive_json(), 
+                    timeout=config.WEBSOCKET_TIMEOUT_SECONDS
+                )
+            except asyncio.TimeoutError:
+                await websocket.send_json({"error": "Connection timed out"})
+                break
             message = data.get('message', '')
             use_rag = data.get('use_rag', True)
             
@@ -477,9 +528,9 @@ async def websocket_transcribe(websocket: WebSocket):
     await websocket.accept()
     try:
         while True:
-            await websocket.receive_text()
-    except:
-        pass
+            await asyncio.wait_for(websocket.receive_text(), timeout=config.WEBSOCKET_TIMEOUT_SECONDS)
+    except (asyncio.TimeoutError, Exception):
+        pass  # Expected for disconnections and timeouts
     finally:
         await websocket.close()
 
@@ -567,8 +618,14 @@ async def upload_file(file: UploadFile = File(...)):
         # Generate upload ID for tracking
         upload_id = str(uuid.uuid4())[:8]
         
-        # Save file immediately
-        file_path = config.UPLOADS_DIR / file.filename
+        # SECURITY: Sanitize filename to prevent path traversal attacks
+        # Remove directory components and dangerous characters
+        safe_filename = Path(file.filename).name  # Strip directory components
+        safe_filename = re.sub(r'[^\w\s.-]', '_', safe_filename)  # Replace special chars
+        if not safe_filename or safe_filename.startswith('.'):
+            raise HTTPException(status_code=400, detail="Invalid filename")
+        
+        file_path = config.UPLOADS_DIR / safe_filename
         content = await file.read()
         
         # Check file size to prevent OOM

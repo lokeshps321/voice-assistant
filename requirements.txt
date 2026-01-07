@@ -32,3 +32,4 @@ pydub>=0.25.1
 # Utilities
 python-dotenv>=1.0.0
 aiofiles>=23.2.1
+slowapi>=0.1.9

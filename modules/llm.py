@@ -2,6 +2,7 @@
 
 import random
 import re
+import asyncio
 import ollama
 from typing import Generator, Optional
 import config
@@ -181,6 +182,22 @@ CRITICAL INSTRUCTIONS:
             error_msg = f"I'm having trouble connecting to the language model. Error: {str(e)}"
             print(f"LLM error: {e}")
             return error_msg
+    
+    async def chat_async(self, message: str, context: str = None, detailed: bool = False) -> str:
+        """
+        Async version of chat - doesn't block the event loop.
+        Use this in FastAPI endpoints for better concurrency.
+        
+        Args:
+            message: User message
+            context: Optional RAG context to include
+            detailed: If True, generate longer detailed response
+            
+        Returns:
+            LLM response text
+        """
+        # Run the sync chat in a thread pool to avoid blocking
+        return await asyncio.to_thread(self.chat, message, context, detailed)
     
     def chat_stream(self, message: str, context: str = None) -> Generator[str, None, None]:
         """

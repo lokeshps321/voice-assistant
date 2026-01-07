@@ -1,7 +1,16 @@
 """Configuration settings for the voice assistant."""
 
 import os
+import logging
 from pathlib import Path
+
+# ============= LOGGING SETUP =============
+LOG_LEVEL = logging.INFO
+LOG_FORMAT = "[%(asctime)s] %(levelname)s - %(name)s - %(message)s"
+LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+# Configure root logger
+logging.basicConfig(level=LOG_LEVEL, format=LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
 
 # Base paths
 BASE_DIR = Path(__file__).parent
@@ -13,6 +22,12 @@ DATA_DIR = BASE_DIR / "data"  # Put your documents here - auto-indexed on startu
 UPLOADS_DIR.mkdir(exist_ok=True)
 VECTORSTORE_DIR.mkdir(exist_ok=True)
 DATA_DIR.mkdir(exist_ok=True)
+
+# ============= WEBSOCKET SETTINGS =============
+WEBSOCKET_TIMEOUT_SECONDS = 300  # 5 min timeout for idle connections
+
+# ============= STT SETTINGS =============
+MIN_AUDIO_DURATION_SEC = 0.1  # Minimum audio length to process
 
 # STT Settings (Whisper) - RE-TUNED FOR GPU STABILITY
 WHISPER_MODEL = "small"  # Reverted to cached model
@@ -43,6 +58,19 @@ LLM_DEFAULT_SENTENCE_COUNT = "2" # Ultra-concise for fast TTS
 LLM_DEFAULT_TOKENS = 60 # Reduced for faster TTS generation
 LLM_DETAILED_SENTENCE_COUNT = "3" # More detailed output
 LLM_DETAILED_TOKENS = 100 # Token limit for more detailed output
+
+# ============= FOLLOW-UP DETECTION =============
+# Keywords that indicate a follow-up question (used in RAG context building)
+FOLLOWUP_KEYWORDS = [
+    'explain more', 'in depth', 'in detail', 'detailed', 'elaborate', 
+    'more about', 'tell me more', 'give example', 'example', 
+    'another example', 'one more', 'give me another', 'can you give',
+    'can you explain', 'explain it', 'explain further', 'further',
+    'more info', 'more information', 'what about', 'how about',
+    'explain about', 'tell me about', 'describe', 'clarify',
+    'detail', 'details', 'specifics', 'specifically'
+]
+CONTEXT_HISTORY_LENGTH = 2  # Number of recent exchanges to use for context
 
 # Supported file extensions for RAG
 SUPPORTED_EXTENSIONS = {
