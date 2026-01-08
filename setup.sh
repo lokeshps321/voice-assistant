@@ -17,15 +17,15 @@ NC='\033[0m' # No Color
 
 # Function to print status
 print_status() {
-    echo -e "${GREEN}✓${NC} $1"
+    echo -e "${GREEN}${NC} $1"
 }
 
 print_warning() {
-    echo -e "${YELLOW}⚠${NC} $1"
+    echo -e "${YELLOW}${NC} $1"
 }
 
 print_error() {
-    echo -e "${RED}✗${NC} $1"
+    echo -e "${RED}${NC} $1"
 }
 
 # Get script directory
@@ -94,13 +94,13 @@ print_status "Whisper model ready"
 
 # Step 7: Download sentence-transformers model
 echo ""
-echo "🔍 Step 7: Pre-downloading embedding model..."
+echo " Step 7: Pre-downloading embedding model..."
 python3 -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" 2>/dev/null || true
 print_status "Embedding model ready"
 
 echo ""
 echo "========================================"
-echo -e "${GREEN}✓ Setup complete!${NC}"
+echo -e "${GREEN} Setup complete!${NC}"
 echo "========================================"
 echo ""
 echo "To start the Voice Assistant, run:"

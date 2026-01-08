@@ -33,7 +33,7 @@ let recordingStartTime = 0;
 
 // ===== Initialize =====
 document.addEventListener('DOMContentLoaded', async () => {
-    console.log('🚀 Voice Assistant initializing...');
+    console.log(' Voice Assistant initializing...');
 
     // Request mic permission early
     await requestMicPermission();
@@ -43,23 +43,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadDocuments();
     setupEventListeners();
 
-    console.log('✅ Voice Assistant ready');
+    console.log(' Voice Assistant ready');
 });
 
 // Request microphone permission on page load
 async function requestMicPermission() {
-    console.log('🎤 Checking microphone access...');
+    console.log(' Checking microphone access...');
 
     const statusText = document.querySelector('.status-text');
 
     if (!navigator.mediaDevices) {
-        console.error('❌ navigator.mediaDevices is undefined');
+        console.error(' navigator.mediaDevices is undefined');
         if (statusText) statusText.textContent = 'Mic API unavailable';
         return;
     }
 
     if (!navigator.mediaDevices.getUserMedia) {
-        console.error('❌ getUserMedia is not available');
+        console.error(' getUserMedia is not available');
         if (statusText) statusText.textContent = 'getUserMedia unavailable';
         return;
     }
@@ -70,14 +70,14 @@ async function requestMicPermission() {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         stream.getTracks().forEach(track => track.stop());
 
-        console.log('✅ Microphone permission granted!');
+        console.log(' Microphone permission granted!');
         if (statusText) statusText.textContent = 'Ready';
 
         const statusDot = document.querySelector('.status-dot');
         if (statusDot) statusDot.classList.add('online');
 
     } catch (error) {
-        console.error('❌ Microphone permission error:', error.name, error.message);
+        console.error(' Microphone permission error:', error.name, error.message);
 
         let errorMsg = 'Mic Error';
         if (error.name === 'NotAllowedError') {
@@ -316,7 +316,7 @@ async function startRecording() {
         // Start audio visualization
         startVisualization(stream);
 
-        console.log('✅ Recording started');
+        console.log(' Recording started');
 
     } catch (error) {
         console.error('Failed to start recording:', error);
@@ -371,7 +371,7 @@ function stopRecording() {
     // Stop visualization
     stopVisualization();
 
-    console.log('✅ Recording stopped');
+    console.log(' Recording stopped');
 }
 
 async function sendAudioData() {

@@ -1,10 +1,10 @@
-# 🎓 Voice Assistant - How It Works
+#  Voice Assistant - How It Works
 
 A complete guide to understand this AI Voice Assistant project for learning purposes.
 
 ---
 
-## 📌 Project Overview
+##  Project Overview
 
 This is a **Voice-Enabled RAG (Retrieval-Augmented Generation) Assistant** designed for classroom use. Teachers can use it to help answer student questions based on uploaded syllabus documents.
 
@@ -17,7 +17,7 @@ This is a **Voice-Enabled RAG (Retrieval-Augmented Generation) Assistant** desig
 
 ---
 
-## 🏗️ Architecture
+##  Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -37,7 +37,7 @@ This is a **Voice-Enabled RAG (Retrieval-Augmented Generation) Assistant** desig
 
 ---
 
-## 🔧 Technology Stack
+##  Technology Stack
 
 ### 1. Speech-to-Text (STT) - Whisper
 - **Library**: `faster-whisper`
@@ -47,7 +47,7 @@ This is a **Voice-Enabled RAG (Retrieval-Augmented Generation) Assistant** desig
 
 ```python
 # How STT works:
-audio_data → Whisper Model → "What is Python?"
+audio_data  to  Whisper Model  to  "What is Python?"
 ```
 
 ### 2. Text-to-Speech (TTS) - Kokoro
@@ -59,7 +59,7 @@ audio_data → Whisper Model → "What is Python?"
 
 ```python
 # How TTS works:
-"Python is a programming language..." → Kokoro → Audio playback
+"Python is a programming language..."  to  Kokoro  to  Audio playback
 ```
 
 ### 3. RAG (Retrieval-Augmented Generation)
@@ -71,7 +71,7 @@ audio_data → Whisper Model → "What is Python?"
 
 ```python
 # How RAG works:
-Question → Find Similar Chunks → Get Top 6 Matches → Send to LLM
+Question  to  Find Similar Chunks  to  Get Top 6 Matches  to  Send to LLM
 ```
 
 **RAG Settings:**
@@ -90,12 +90,12 @@ Question → Find Similar Chunks → Get Top 6 Matches → Send to LLM
 
 ```python
 # How LLM works:
-[Context from RAG] + [Question] → Gemma2 → "Python is a programming language..."
+[Context from RAG] + [Question]  to  Gemma2  to  "Python is a programming language..."
 ```
 
 ---
 
-## 📂 Project Structure
+##  Project Structure
 
 ```
 voice-assistant/
@@ -126,7 +126,7 @@ voice-assistant/
 
 ---
 
-## 🔄 How the Flow Works
+##  How the Flow Works
 
 ### Step 1: Document Indexing (at startup)
 ```
@@ -145,20 +145,20 @@ Store in ChromaDB
 ```
 User speaks: "What is Python?"
     ↓
-STT (Whisper): Convert speech → text
+STT (Whisper): Convert speech  to  text
     ↓
 RAG Search: Find 6 most relevant chunks
     ↓
 LLM (Gemma2): Generate answer using context
     ↓
-TTS (Kokoro): Convert answer → speech
+TTS (Kokoro): Convert answer  to  speech
     ↓
 User hears: "Python is a programming language..."
 ```
 
 ---
 
-## ⚙️ Configuration (config.py)
+##  Configuration (config.py)
 
 ```python
 # STT Settings
@@ -184,7 +184,7 @@ MAX_CONTEXT_LENGTH = 4000
 
 ---
 
-## 🌐 API Endpoints
+##  API Endpoints
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
@@ -199,7 +199,7 @@ MAX_CONTEXT_LENGTH = 4000
 
 ---
 
-## 🍓 Raspberry Pi 5 Optimization
+##  Raspberry Pi 5 Optimization
 
 This project is optimized for Raspberry Pi 5:
 
@@ -218,7 +218,7 @@ This project is optimized for Raspberry Pi 5:
 
 ---
 
-## 🚀 How to Run
+##  How to Run
 
 ```bash
 # 1. Navigate to project
@@ -239,7 +239,7 @@ python app.py
 
 ---
 
-## 📚 Key Concepts Explained
+##  Key Concepts Explained
 
 ### What is RAG?
 **Retrieval-Augmented Generation** combines:
@@ -260,7 +260,7 @@ A tool to run LLMs locally on your computer. No internet needed, privacy-friendl
 
 ---
 
-## 🎯 Use Case: Classroom Assistant
+##  Use Case: Classroom Assistant
 
 1. **Teacher uploads** syllabus PDFs to `data/` folder
 2. **System indexes** documents automatically at startup
@@ -273,12 +273,12 @@ This ensures students get accurate answers from official course materials!
 
 ---
 
-## 📝 Summary Table
+##  Summary Table
 
 | Feature | Technology | Size | Purpose |
 |---------|------------|------|---------|
-| Voice Input | Whisper tiny | 75MB | Speech → Text |
-| Voice Output | Kokoro | 82MB | Text → Speech |
+| Voice Input | Whisper tiny | 75MB | Speech  to  Text |
+| Voice Output | Kokoro | 82MB | Text  to  Speech |
 | AI Brain | Gemma2:2b | 1.6GB | Generate answers |
 | Document Search | ChromaDB + MiniLM | 90MB | Find relevant info |
 | Backend | FastAPI | - | API server |
@@ -286,7 +286,7 @@ This ensures students get accurate answers from official course materials!
 
 ---
 
-## 🤝 Built With
+##  Built With
 
 - **Python 3.10+**
 - **FastAPI** - Web framework
@@ -298,4 +298,4 @@ This ensures students get accurate answers from official course materials!
 
 ---
 
-*Created for learning purposes. Feel free to explore and modify!* 🎓
+*Created for learning purposes. Feel free to explore and modify!* 
