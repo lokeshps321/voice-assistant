@@ -128,14 +128,14 @@ def add_file(self, file_path):
 ┌───────────────┐   ┌───────────────┐   ┌───────────────┐
 │  STT Module   │   │  RAG Module   │   │  TTS Module   │
 │   (Whisper)   │   │  (ChromaDB)   │   │   (Kokoro)    │
-│ Voice → Text  │   │ Doc → Context │   │ Text → Voice  │
+│ Voice  Text  │   │ Doc  Context │   │ Text  Voice  │
 └───────────────┘   └───────┬───────┘   └───────────────┘
                             │
                             ▼
                    ┌───────────────┐
                    │  LLM Module   │
                    │   (Gemma2)    │
-                   │ Context → Ans │
+                   │ Context  Ans │
                    └───────────────┘
 ```
 
@@ -145,11 +145,11 @@ def add_file(self, file_path):
 
 1. ** Voice Capture** - Browser captures audio from microphone
 2. ** Upload Audio** - Audio sent to `/transcribe` endpoint
-3. ** →  STT** - Whisper converts speech to text
+3. **   STT** - Whisper converts speech to text
 4. ** RAG Search** - ChromaDB finds relevant document chunks
 5. ** Context Building** - Relevant chunks formatted as context
 6. ** LLM Processing** - Gemma2 generates answer using context
-7. ** →  TTS** - Kokoro converts answer to speech
+7. **   TTS** - Kokoro converts answer to speech
 8. ** Audio Playback** - Browser plays the audio response
 
 **Total Time:** ~3-5 seconds on Pi 5, ~1-2 seconds on GPU desktop
@@ -311,7 +311,7 @@ Instead of the LLM making up answers, RAG:
 
 **Document Processing Pipeline:**
 ```
-PDF/TXT Upload → Read Content → Split into Chunks → Create Embeddings → Store in ChromaDB
+PDF/TXT Upload  Read Content  Split into Chunks  Create Embeddings  Store in ChromaDB
                                      ↓
                               800 chars per chunk
                               200 char overlap
@@ -372,11 +372,11 @@ voice-assistant/
 |----------|--------|---------|
 | `/` | GET | Main web interface |
 | `/health` | GET | System health check (all components) |
-| `/transcribe` | POST | Convert audio → text |
+| `/transcribe` | POST | Convert audio  text |
 | `/chat` | POST | Get AI response (with RAG) |
 | `/chat-stream` | POST | Streaming AI response (SSE) |
 | `/ws/chat` | WebSocket | Real-time streaming |
-| `/speak` | POST | Convert text → audio |
+| `/speak` | POST | Convert text  audio |
 | `/speak-stream` | POST | Streaming TTS |
 | `/upload` | POST | Upload document for indexing |
 | `/files` | GET | List indexed documents |
