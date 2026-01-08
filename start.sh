@@ -36,7 +36,7 @@ if [ -d "$VENV_NVIDIA_PATH" ]; then
 fi
 
 echo ""
-echo "🎤 Starting Voice Assistant..."
+echo "Starting Voice Assistant..."
 echo "   Open http://localhost:8000 in your browser"
 echo ""
 
