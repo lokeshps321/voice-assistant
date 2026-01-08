@@ -5,7 +5,7 @@
 
 set -e
 
-echo "🚀 Voice Assistant Setup"
+echo " Voice Assistant Setup"
 echo "========================"
 echo ""
 
@@ -33,7 +33,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 # Step 1: Check/Install Ollama
-echo "📦 Step 1: Checking Ollama..."
+echo " Step 1: Checking Ollama..."
 if command -v ollama &> /dev/null; then
     print_status "Ollama is already installed"
 else
@@ -44,7 +44,7 @@ fi
 
 # Step 2: Start Ollama service
 echo ""
-echo "🔧 Step 2: Starting Ollama service..."
+echo " Step 2: Starting Ollama service..."
 if pgrep -x "ollama" > /dev/null; then
     print_status "Ollama is already running"
 else
@@ -56,7 +56,7 @@ fi
 
 # Step 3: Pull TinyLlama model
 echo ""
-echo "🤖 Step 3: Pulling TinyLlama model..."
+echo " Step 3: Pulling TinyLlama model..."
 if ollama list 2>/dev/null | grep -q "tinyllama"; then
     print_status "TinyLlama model is already available"
 else
@@ -67,7 +67,7 @@ fi
 
 # Step 4: Create Python virtual environment
 echo ""
-echo "🐍 Step 4: Setting up Python virtual environment..."
+echo " Step 4: Setting up Python virtual environment..."
 if [ -d "venv" ]; then
     print_status "Virtual environment already exists"
 else
@@ -80,7 +80,7 @@ source venv/bin/activate
 
 # Step 5: Install Python dependencies
 echo ""
-echo "📚 Step 5: Installing Python dependencies..."
+echo " Step 5: Installing Python dependencies..."
 echo "This may take several minutes on first run..."
 pip install --upgrade pip -q
 pip install -r requirements.txt -q
@@ -88,7 +88,7 @@ print_status "Python dependencies installed"
 
 # Step 6: Download Whisper model
 echo ""
-echo "🎤 Step 6: Pre-downloading Whisper model..."
+echo " Step 6: Pre-downloading Whisper model..."
 python3 -c "from faster_whisper import WhisperModel; WhisperModel('tiny', device='cpu', compute_type='int8')" 2>/dev/null || true
 print_status "Whisper model ready"
 

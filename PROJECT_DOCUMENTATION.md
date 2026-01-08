@@ -522,6 +522,6 @@ The voice assistant represents a complete, production-ready system that brings t
 
 ---
 
-**Project by:** Lokesh  
+
 **Optimized for:** Raspberry Pi 5  
 **Status:** Production Ready 
