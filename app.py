@@ -17,6 +17,7 @@ from fastapi.templating import Jinja2Templates
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
+from contextlib import asynccontextmanager
 import uvicorn
 import time
 import asyncio
@@ -30,25 +31,11 @@ from modules.rag import get_rag_engine
 # Rate limiter setup - protects against DoS attacks
 limiter = Limiter(key_func=get_remote_address)
 
-# Initialize FastAPI app
-app = FastAPI(
-    title="Voice Assistant with RAG",
-    description="A local voice assistant with document Q&A capabilities",
-    version="1.0.0"
-)
 
-# Mount static files and templates
-app.mount("/static", StaticFiles(directory=str(config.BASE_DIR / "static")), name="static")
-templates = Jinja2Templates(directory=str(config.BASE_DIR / "templates"))
-
-# Attach rate limiter to app
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-
-
-@app.on_event("startup")
-async def startup_event():
-    """Initialize all engines on startup."""
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Modern lifespan context manager for startup/shutdown."""
+    # STARTUP
     print("[INFO] Starting Voice Assistant...")
     print("[INFO] Loading models...")
     
@@ -85,6 +72,28 @@ async def startup_event():
     
     print("\n[INFO] Voice Assistant is ready!")
     print("[INFO] Open http://localhost:8000 in your browser\n")
+    
+    yield  # App runs here
+    
+    # SHUTDOWN (optional cleanup)
+    print("[INFO] Shutting down Voice Assistant...")
+
+
+# Initialize FastAPI app with lifespan
+app = FastAPI(
+    title="Voice Assistant with RAG",
+    description="A local voice assistant with document Q&A capabilities",
+    version="1.0.0",
+    lifespan=lifespan
+)
+
+# Mount static files and templates
+app.mount("/static", StaticFiles(directory=str(config.BASE_DIR / "static")), name="static")
+templates = Jinja2Templates(directory=str(config.BASE_DIR / "templates"))
+
+# Attach rate limiter to app
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
 async def _auto_index_background(rag):
@@ -235,6 +244,8 @@ def _expand_query(query: str) -> str:
         'codebert': 'CodeBERT model GPT comparison selection',
         'gpt': 'GPT CodeBERT model comparison selection',
         'architecture': 'design structure components layers',
+        'example': 'e.g. for instance scenario case real-world application use-case',
+        'examples': 'e.g. for instance scenario case real-world application use-case',
     }
     
     query_lower = query.lower()
@@ -292,7 +303,7 @@ async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(
                     content = msg.get("content", "")
                     if role == "user" and content:
                         # Skip if it's also a follow-up
-                        if not any(kw in content.lower() for kw in followup_keywords):
+                        if not any(kw in content.lower() for kw in config.FOLLOWUP_KEYWORDS):
                             recent_context.append(content)
                     elif role == "assistant" and content:
                         # Extract key terms from assistant response
@@ -601,11 +612,38 @@ async def text_to_speech_stream(text: str = Form(...), voice: str = Form(None)):
     )
 
 
-# Background upload status tracking
+# Background upload status tracking with LRU cache to prevent memory leaks
 import asyncio
 import uuid
+from collections import OrderedDict
+import threading
 
-upload_status = {}  # {upload_id: {"status": "processing/done/error", "file": "name", "result": {...}}}
+
+class LRUUploadStatus:
+    """Thread-safe LRU cache for upload status tracking."""
+    def __init__(self, maxsize=100):
+        self._cache = OrderedDict()
+        self._lock = threading.Lock()
+        self.maxsize = maxsize
+    
+    def __setitem__(self, key, value):
+        with self._lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+            self._cache[key] = value
+            while len(self._cache) > self.maxsize:
+                self._cache.popitem(last=False)
+    
+    def get(self, key, default=None):
+        with self._lock:
+            return self._cache.get(key, default)
+    
+    def __contains__(self, key):
+        with self._lock:
+            return key in self._cache
+
+
+upload_status = LRUUploadStatus(maxsize=100)
 
 
 @app.post("/upload")
@@ -683,9 +721,10 @@ async def _process_file_background(upload_id: str, file_path: Path, filename: st
 @app.get("/upload-status/{upload_id}")
 async def get_upload_status(upload_id: str):
     """Check status of background upload."""
-    if upload_id not in upload_status:
+    status = upload_status.get(upload_id)
+    if status is None:
         return {"status": "not_found"}
-    return upload_status[upload_id]
+    return status
 
 
 @app.get("/files")
@@ -704,16 +743,23 @@ async def list_files():
 async def delete_file(file_name: str):
     """Delete a document from the index."""
     try:
+        # SECURITY: Sanitize file_name to prevent path traversal
+        safe_name = Path(file_name).name
+        if not safe_name or safe_name != file_name or '..' in file_name:
+            raise HTTPException(status_code=400, detail="Invalid filename")
+        
         rag = get_rag_engine()
-        result = rag.delete_document(file_name)
+        result = rag.delete_document(safe_name)
         
         # Also delete from uploads if exists
-        file_path = config.UPLOADS_DIR / file_name
+        file_path = config.UPLOADS_DIR / safe_name
         if file_path.exists():
             file_path.unlink()
         
         return result
         
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

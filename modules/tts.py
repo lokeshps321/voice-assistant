@@ -2,10 +2,14 @@
 
 import io
 import random
+import threading
 import numpy as np
 import soundfile as sf
 from kokoro import KPipeline
 import config
+
+# Thread-safe singleton lock
+_tts_lock = threading.Lock()
 
 
 def _naturalize_text(text: str) -> str:
@@ -44,9 +48,11 @@ class TextToSpeech:
     _pipeline = None
     
     def __new__(cls):
-        """Singleton pattern for model loading efficiency."""
+        """Thread-safe singleton pattern for model loading efficiency."""
         if cls._instance is None:
-            cls._instance = super().__new__(cls)
+            with _tts_lock:
+                if cls._instance is None:  # Double-check pattern
+                    cls._instance = super().__new__(cls)
         return cls._instance
     
     def __init__(self):

@@ -4,8 +4,12 @@ import io
 import re
 import numpy as np
 import time
+import threading
 from faster_whisper import WhisperModel
 import config
+
+# Thread-safe singleton lock
+_stt_lock = threading.Lock()
 
 
 class SpeechToText:
@@ -15,9 +19,11 @@ class SpeechToText:
     _model = None
     
     def __new__(cls):
-        """Singleton pattern for model loading efficiency."""
+        """Thread-safe singleton pattern for model loading efficiency."""
         if cls._instance is None:
-            cls._instance = super().__new__(cls)
+            with _stt_lock:
+                if cls._instance is None:  # Double-check pattern
+                    cls._instance = super().__new__(cls)
         return cls._instance
     
     def __init__(self):

@@ -1,6 +1,7 @@
 """RAG (Retrieval-Augmented Generation) module using ChromaDB and LangChain."""
 
 import os
+import threading
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
 import hashlib
@@ -12,6 +13,9 @@ from langchain_core.documents import Document
 
 import config
 
+# Thread-safe singleton lock
+_rag_lock = threading.Lock()
+
 
 class RAGEngine:
     """RAG engine for document indexing and retrieval."""
@@ -21,9 +25,11 @@ class RAGEngine:
     _vectorstore = None
     
     def __new__(cls):
-        """Singleton pattern."""
+        """Thread-safe singleton pattern."""
         if cls._instance is None:
-            cls._instance = super().__new__(cls)
+            with _rag_lock:
+                if cls._instance is None:  # Double-check pattern
+                    cls._instance = super().__new__(cls)
         return cls._instance
     
     def __init__(self):
@@ -63,7 +69,7 @@ class RAGEngine:
     
     def _get_file_hash(self, file_path: str) -> str:
         """Generate a hash for file content without reading everything into memory."""
-        hasher = hashlib.md5()
+        hasher = hashlib.sha256()  # SHA-256 for better collision resistance
         with open(file_path, 'rb') as f:
             for chunk in iter(lambda: f.read(4096), b""):
                 hasher.update(chunk)
@@ -127,7 +133,8 @@ class RAGEngine:
             if results and results["metadatas"]:
                 return results["metadatas"][0].get("content_hash") == content_hash
             return False
-        except:
+        except Exception as e:
+            print(f"Hash match check error: {e}")
             return False
     
     def add_document(self, file_path: str, content: str, metadata_info: Dict, content_hash: str) -> Dict:

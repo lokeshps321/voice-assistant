@@ -3,9 +3,13 @@
 import random
 import re
 import asyncio
+import threading
 import ollama
 from typing import Generator, Optional
 import config
+
+# Thread-safe singleton lock
+_llm_lock = threading.Lock()
 
 # Dynamic closing phrases - ChatGPT style (~70% with closing, ~30% natural ending)
 CLOSING_PHRASES = [
@@ -28,9 +32,11 @@ class LLMEngine:
     _instance = None
     
     def __new__(cls):
-        """Singleton pattern."""
+        """Thread-safe singleton pattern."""
         if cls._instance is None:
-            cls._instance = super().__new__(cls)
+            with _llm_lock:
+                if cls._instance is None:  # Double-check pattern
+                    cls._instance = super().__new__(cls)
         return cls._instance
     
     def __init__(self):
@@ -84,6 +90,7 @@ CRITICAL INSTRUCTIONS:
 - DO NOT use emojis, symbols, or special characters.
 - If NO related information exists at all in the context, respond: "Sorry, that's not in the syllabus!"
 - ABSOLUTELY NEVER mention: "Figure", "Table", "Chapter", "Page", "Section", or any document references like "chap01", "F1", "file1", "2.3". Explain concepts in YOUR OWN WORDS only.
+- EXAMPLES: If the question asks for an 'example', you MUST find and QUOTE a specific real-world scenario or use-case mentioned in the reference content (e.g., 'accounting software mandated by government regulations'). Do NOT just describe phases or steps - find the actual example mentioned in the text.
 - End your answer with: "{closing}"
 - Write as if you're having a friendly conversation with a student.
 """
@@ -117,7 +124,7 @@ CRITICAL INSTRUCTIONS:
                                'list', 'steps', 'stages', 'phases', 'advantages', 'disadvantages',
                                'pros and cons', 'benefits', 'features', 'characteristics',
                                'how does', 'how do', 'how is', 'process', 'explain how',
-                               'describe', 'elaborate', 'in detail', 'detailed']
+                               'describe', 'elaborate', 'in detail', 'detailed', 'example', 'examples']
             
             if detailed or any(kw in message_lower for kw in complex_keywords):
                 sentence_count = config.LLM_DETAILED_SENTENCE_COUNT
@@ -169,6 +176,15 @@ CRITICAL INSTRUCTIONS:
                 u"\U000024C2-\U0001F251"
                 "]+", flags=re.UNICODE)
             assistant_message = emoji_pattern.sub('', assistant_message).strip()
+            
+            # Remove any Figure/Table/Chapter references the LLM might have included
+            doc_ref_pattern = re.compile(
+                r'\b(Figure|Fig\.?|Table|Chapter|Section|Page)\s*[\d\.]+\b',
+                re.IGNORECASE
+            )
+            assistant_message = doc_ref_pattern.sub('', assistant_message)
+            # Clean up any double spaces left behind
+            assistant_message = re.sub(r'\s{2,}', ' ', assistant_message).strip()
             
             # Store conversation history for follow-up questions
             self.conversation_history.append({"role": "user", "content": message})
@@ -264,6 +280,7 @@ CRITICAL INSTRUCTIONS:
 - If the question CANNOT be answered from the reference content, you MUST respond with: "Sorry, that's not in the syllabus!"
 - DO NOT make assumptions or infer information not explicitly stated in the documents
 - NEVER mention Figure numbers (like Figure 2.4), Table numbers, Page numbers, Chapter numbers, or any document structure references - just explain the concept
+- EXAMPLES: If the question asks for an 'example', you MUST find and QUOTE a specific real-world scenario or use-case mentioned in the reference content (e.g., 'accounting software mandated by government regulations'). Do NOT just describe phases or steps - find the actual example mentioned in the text.
 - End your answer with: "{closing}"
 - Write as if you're having a friendly conversation with a student"""
             
@@ -294,17 +311,29 @@ CRITICAL INSTRUCTIONS:
                 u"\U000024C2-\U0001F251"
                 "]+", flags=re.UNICODE)
             
+            # Pattern to remove document references
+            doc_ref_pattern = re.compile(
+                r'\b(Figure|Fig\.?|Table|Chapter|Section|Page)\s*[\d\.]+\b',
+                re.IGNORECASE
+            )
+            
             for chunk in stream:
                 if 'message' in chunk and 'content' in chunk['message']:
                     content = chunk['message']['content']
                     # Remove emojis from each chunk
                     content = emoji_pattern.sub('', content)
+                    # Remove document references from each chunk
+                    content = doc_ref_pattern.sub('', content)
                     full_response += content
                     yield content
             
-            # Conversation history disabled - each question is independent
-            # self.conversation_history.append({"role": "user", "content": message})
-            # self.conversation_history.append({"role": "assistant", "content": full_response})
+            # Store conversation history for follow-up questions
+            self.conversation_history.append({"role": "user", "content": message})
+            self.conversation_history.append({"role": "assistant", "content": full_response})
+            
+            # Keep history minimal for speed (last 3 exchanges = 6 messages)
+            if len(self.conversation_history) > 6:
+                self.conversation_history = self.conversation_history[-6:]
             
         except Exception as e:
             yield f"Error: {str(e)}"
