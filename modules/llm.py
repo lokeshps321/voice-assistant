@@ -62,6 +62,7 @@ CRITICAL INSTRUCTIONS:
 - You MUST answer ONLY using the information provided in the reference content above.
 - This is a follow-up question - continue explaining the same topic from the previous conversation.
 - SYNTHESIZE: Combine all relevant details from the reference content into a single, cohesive explanation.
+- EXAMPLES: If the follow-up asks for an 'example', 'instance', or 'scenario', you MUST find a SPECIFIC real-world case, company name, project, or concrete situation mentioned in the reference content. Quote it directly. Do NOT give abstract descriptions - find the actual example in the text. If the content mentions "for example..." or "such as..." - USE THOSE.
 - HELPFUL FALLBACK: If the question cannot be answered perfectly, but there is RELATED information in the reference content, explain that related information clearly and mention that the specific detail is missing.
 - DO NOT use any knowledge from your training data or general knowledge.
 - Provide a friendly, conversational answer ({sentence_count} sentences) like a helpful teacher continuing to explain to students.
@@ -254,6 +255,7 @@ Current question: {message}
 CRITICAL INSTRUCTIONS:
 - You MUST answer ONLY using the information provided in the reference content above
 - This is a follow-up question - continue explaining the same topic from the previous conversation
+- EXAMPLES: If the follow-up asks for an 'example', 'instance', or 'scenario', you MUST find a SPECIFIC real-world case, company name, project, or concrete situation mentioned in the reference content. Quote it directly. Do NOT give abstract descriptions.
 - DO NOT use any knowledge from your training data or general knowledge
 - Provide a friendly, conversational answer (3-5 sentences) like a helpful teacher continuing to explain to students
 - NO FILLER WORDS: Do not start your response with "Okay", "So", "Well", or "Okay so then". Start directly with the information.

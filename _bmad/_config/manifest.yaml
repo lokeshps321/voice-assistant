@@ -1,0 +1,11 @@
+installation:
+  version: 6.0.0-alpha.21
+  installDate: 2026-01-18
+  lastUpdated: 2026-01-18
+  project: voice-assistant
+modules:
+  - core
+  - bmm
+ides:
+  - antigravity
+  - gemini

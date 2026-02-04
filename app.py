@@ -268,6 +268,15 @@ async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(
     try:
         llm = get_llm_engine()
         
+        # ANTI-HALLUCINATION: Check for obviously off-topic queries FIRST
+        message_lower = message.lower()
+        if any(keyword in message_lower for keyword in config.OFF_TOPIC_KEYWORDS):
+            print(f"[DEBUG] Off-topic query rejected: {message}")
+            return {
+                "response": "Sorry, that information is not in the uploaded documents. Please ask something related to the syllabus!",
+                "sources": []
+            }
+        
         # Standard settings for all queries
         top_k = config.TOP_K_RESULTS
         max_context = config.MAX_CONTEXT_LENGTH
@@ -291,30 +300,38 @@ async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(
             
             # Build search query with conversation context
             # BUT: If the message contains a specific topic (3+ word nouns), use it directly
-            has_specific_topic = len(message.split()) >= 4 or any(
+            has_specific_topic = len(message.split()) >= 5 or any(
                 word.lower() in message.lower() for word in ['bugflow', 'bug flow', 'waterfall', 'spiral', 'v-model', 'severity', 'accuracy']
             )
             
             if (is_followup or is_vague) and llm.conversation_history and not has_specific_topic:
-                # Get recent conversation context (last 3 exchanges)
-                recent_context = []
-                for msg in llm.conversation_history[-6:]:  # Last 6 messages (3 exchanges)
+                # Get the original topic question and assistant context
+                # Key fix: Find the LAST non-follow-up user question as the topic anchor
+                topic_question = None
+                assistant_context = None
+                
+                # Walk backwards through history to find topic
+                for msg in reversed(llm.conversation_history[-6:]):
                     role = msg.get("role", "")
                     content = msg.get("content", "")
-                    if role == "user" and content:
-                        # Skip if it's also a follow-up
+                    if role == "assistant" and content and assistant_context is None:
+                        # Get more context from assistant (200 chars to capture topic)
+                        assistant_context = content[:200]
+                    elif role == "user" and content and topic_question is None:
+                        # Find the original topic question (not a follow-up)
                         if not any(kw in content.lower() for kw in config.FOLLOWUP_KEYWORDS):
-                            recent_context.append(content)
-                    elif role == "assistant" and content:
-                        # Extract key terms from assistant response
-                        recent_context.append(content[:100])
+                            topic_question = content
+                            break
                 
-                if recent_context:
-                    # Combine previous context with current query
-                    context_text = " ".join(recent_context[-2:])
-                    search_query = f"{context_text} {message}"
-                    print(f"[DEBUG] Follow-up detected. Enhanced query: {search_query[:100]}")
-                    # Get more results for follow-ups to find relevant content
+                if topic_question:
+                    # Prioritize: original question + current follow-up
+                    search_query = f"{topic_question} {message}"
+                    print(f"[DEBUG] Follow-up detected. Topic: '{topic_question}' + '{message}'")
+                    top_k = min(top_k + 3, 10)
+                elif assistant_context:
+                    # Fallback: use assistant context if no topic question found
+                    search_query = f"{assistant_context} {message}"
+                    print(f"[DEBUG] Follow-up with assistant context: {search_query[:80]}...")
                     top_k = min(top_k + 3, 10)
                 else:
                     search_query = _expand_query(message)
@@ -337,10 +354,10 @@ async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(
                 search_query = message
             
             if results:
-                # Use lenient threshold for follow-ups (1.4), moderate for new questions (1.15)
+                # Use moderate threshold for follow-ups (1.1), balanced for new questions (0.85)
                 # Lower = stricter, higher = more lenient
                 context_start = time.perf_counter()
-                threshold = 1.4 if (is_followup or is_vague) else 1.15
+                threshold = 1.1 if (is_followup or is_vague) else 0.85
                 context = rag.get_context(search_query, top_k=top_k, relevance_threshold=threshold)
                 context_duration = time.perf_counter() - context_start
                 print(f"[TIME] RAG Context Prep: {context_duration:.2f}s")
@@ -375,6 +392,15 @@ async def chat_stream(request: Request, message: str = Form(...), use_rag: bool 
     """
     import json
     
+    # ANTI-HALLUCINATION: Check for obviously off-topic queries FIRST
+    message_lower = message.lower()
+    if any(keyword in message_lower for keyword in config.OFF_TOPIC_KEYWORDS):
+        print(f"[DEBUG] Off-topic query rejected (stream): {message}")
+        async def reject_generator():
+            yield f"data: {json.dumps({'chunk': 'Sorry, that information is not in the uploaded documents. Please ask something related to the syllabus!'})}\\n\\n"
+            yield f"data: {json.dumps({'done': True, 'sources': []})}\\n\\n"
+        return StreamingResponse(reject_generator(), media_type="text/event-stream")
+    
     llm = get_llm_engine()
     
     # Get RAG context if enabled
@@ -390,20 +416,30 @@ async def chat_stream(request: Request, message: str = Form(...), use_rag: bool 
         )
         
         # Build search query with conversation context
-        if (is_followup or is_vague) and llm.conversation_history:
-            recent_context = []
-            for msg in llm.conversation_history[-6:]:
+        # Key fix: Find the original topic question for follow-ups
+        has_specific_topic = len(message.split()) >= 5 or any(
+            word.lower() in message.lower() for word in ['bugflow', 'bug flow', 'waterfall', 'spiral', 'v-model', 'severity', 'accuracy']
+        )
+        
+        if (is_followup or is_vague) and llm.conversation_history and not has_specific_topic:
+            topic_question = None
+            assistant_context = None
+            
+            for msg in reversed(llm.conversation_history[-6:]):
                 role = msg.get("role", "")
                 content = msg.get("content", "")
-                if role == "user" and content:
+                if role == "assistant" and content and assistant_context is None:
+                    assistant_context = content[:200]
+                elif role == "user" and content and topic_question is None:
                     if not any(kw in content.lower() for kw in config.FOLLOWUP_KEYWORDS):
-                        recent_context.append(content)
-                elif role == "assistant" and content:
-                    recent_context.append(content[:100])
+                        topic_question = content
+                        break
             
-            if recent_context:
-                context_text = " ".join(recent_context[-2:])
-                search_query = f"{context_text} {message}"
+            if topic_question:
+                search_query = f"{topic_question} {message}"
+                top_k = min(config.TOP_K_RESULTS + 3, 10)
+            elif assistant_context:
+                search_query = f"{assistant_context} {message}"
                 top_k = min(config.TOP_K_RESULTS + 3, 10)
             else:
                 search_query = _expand_query(message)
@@ -420,9 +456,9 @@ async def chat_stream(request: Request, message: str = Form(...), use_rag: bool 
             search_query = message
         
         if results:
-            # Use lenient threshold for follow-ups (1.4), moderate for new questions (1.15)
+            # Use moderate threshold for follow-ups (1.1), balanced for new questions (0.85)
             context_start = time.perf_counter()
-            threshold = 1.4 if (is_followup or is_vague) else 1.15
+            threshold = 1.1 if (is_followup or is_vague) else 0.85
             context = rag.get_context(search_query, top_k=top_k, relevance_threshold=threshold)
             context_duration = time.perf_counter() - context_start
             print(f"[TIME] RAG Context Prep: {context_duration:.2f}s")
@@ -805,6 +841,133 @@ async def get_voices():
         tts = get_tts_engine()
         voices = tts.get_available_voices()
         return {"voices": voices, "default": config.KOKORO_VOICE}
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==================== ESP32 ENDPOINTS ====================
+# These endpoints are optimized for ESP32 microcontroller clients
+
+# Store last audio response for ESP32 to fetch
+_esp32_last_audio = None
+
+
+@app.post("/esp32/voice")
+async def esp32_voice_interaction(request: Request):
+    """
+    ESP32 voice interaction endpoint.
+    Receives WAV audio, transcribes, processes, generates TTS response.
+    
+    Flow: Audio In → STT → LLM + RAG → TTS → Audio Out
+    
+    Returns JSON with transcription and response text.
+    Audio can be fetched from /esp32/audio
+    """
+    global _esp32_last_audio
+    
+    try:
+        # Read raw audio bytes from request body
+        audio_bytes = await request.body()
+        
+        if len(audio_bytes) == 0:
+            return {"error": "No audio received", "transcription": "", "response": ""}
+        
+        print(f"[ESP32] Received {len(audio_bytes)} bytes of audio")
+        
+        # Save to temp file for transcription
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as temp_file:
+            temp_file.write(audio_bytes)
+            temp_path = temp_file.name
+        
+        try:
+            # Step 1: Transcribe audio
+            stt = get_stt_engine()
+            transcription = stt.transcribe_file(temp_path)
+            print(f"[ESP32] Transcription: {transcription}")
+            
+            if not transcription or not transcription.strip():
+                return {"error": "Could not understand audio", "transcription": "", "response": ""}
+            
+            # Step 2: Get RAG context
+            rag = get_rag_engine()
+            context = rag.get_context(transcription)
+            sources = []
+            
+            if context:
+                results = rag.search(transcription)
+                sources = list(set([
+                    doc.metadata.get('file_name', 'Unknown')
+                    for doc, _ in results
+                ]))
+            
+            # Step 3: Get LLM response
+            llm = get_llm_engine()
+            response_text = await llm.chat_async(transcription, context=context)
+            print(f"[ESP32] Response: {response_text[:100]}...")
+            
+            # Step 4: Generate TTS audio
+            tts = get_tts_engine()
+            audio_response = tts.synthesize(response_text)
+            
+            if audio_response:
+                _esp32_last_audio = audio_response
+                print(f"[ESP32] Generated {len(audio_response)} bytes of audio")
+            
+            return {
+                "transcription": transcription,
+                "response": response_text,
+                "sources": sources,
+                "audio_available": audio_response is not None
+            }
+            
+        finally:
+            if os.path.exists(temp_path):
+                os.unlink(temp_path)
+                
+    except Exception as e:
+        print(f"[ESP32] Error: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/esp32/audio")
+async def esp32_get_audio():
+    """
+    Get the last generated TTS audio for ESP32.
+    Returns WAV audio bytes.
+    """
+    global _esp32_last_audio
+    
+    if _esp32_last_audio is None:
+        raise HTTPException(status_code=404, detail="No audio available")
+    
+    return StreamingResponse(
+        io.BytesIO(_esp32_last_audio),
+        media_type="audio/wav",
+        headers={"Content-Disposition": "attachment; filename=response.wav"}
+    )
+
+
+@app.post("/esp32/tts")
+async def esp32_text_to_speech(text: str = Form(...)):
+    """
+    Simple TTS endpoint for ESP32.
+    Accepts text, returns WAV audio directly.
+    """
+    try:
+        tts = get_tts_engine()
+        audio_bytes = tts.synthesize(text)
+        
+        if not audio_bytes:
+            raise HTTPException(status_code=500, detail="TTS synthesis failed")
+        
+        return StreamingResponse(
+            io.BytesIO(audio_bytes),
+            media_type="audio/wav",
+            headers={"Content-Disposition": "attachment; filename=response.wav"}
+        )
         
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

@@ -292,7 +292,7 @@ class RAGEngine:
             print(f"Search error: {e}")
             return []
     
-    def get_context(self, query: str, top_k: int = None, relevance_threshold: float = 1.0) -> str:
+    def get_context(self, query: str, top_k: int = None, relevance_threshold: float = 0.7) -> str:
         """
         Get formatted context for LLM from relevant documents.
         
