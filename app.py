@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -94,6 +95,15 @@ templates = Jinja2Templates(directory=str(config.BASE_DIR / "templates"))
 # Attach rate limiter to app
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+# CORS configuration - restrict to localhost for security
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:8000", "http://127.0.0.1:8000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 async def _auto_index_background(rag):
@@ -183,7 +193,8 @@ async def health_check():
 
 
 @app.post("/transcribe")
-async def transcribe_audio(audio: UploadFile = File(...)):
+@limiter.limit("30/minute")
+async def transcribe_audio(request: Request, audio: UploadFile = File(...)):
     """
     Transcribe audio to text.
     
@@ -222,8 +233,8 @@ async def transcribe_audio(audio: UploadFile = File(...)):
             if os.path.exists(temp_path):
                 try:
                     os.unlink(temp_path)
-                except:
-                    pass
+                except OSError:
+                    pass  # File may already be deleted
         
     except Exception as e:
         import traceback
@@ -304,6 +315,15 @@ async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(
                 word.lower() in message.lower() for word in ['bugflow', 'bug flow', 'waterfall', 'spiral', 'v-model', 'severity', 'accuracy']
             )
             
+            # TOPIC SWITCH DETECTION: If message gets a good score on its own, it's a NEW topic
+            # This prevents "Pyramid of Giza" from being combined with "waterfall model" context
+            if is_vague and not is_followup:
+                test_results = rag.search(message, top_k=1)
+                if test_results and test_results[0][1] < 0.75:  # Good score = new topic
+                    print(f"[DEBUG] Topic switch detected: '{message}' scores {test_results[0][1]:.3f} on its own")
+                    is_vague = False  # Treat as new query, not follow-up
+                    has_specific_topic = True
+            
             if (is_followup or is_vague) and llm.conversation_history and not has_specific_topic:
                 # Get the original topic question and assistant context
                 # Key fix: Find the LAST non-follow-up user question as the topic anchor
@@ -358,7 +378,9 @@ async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(
                 # Lower = stricter, higher = more lenient
                 context_start = time.perf_counter()
                 threshold = 1.1 if (is_followup or is_vague) else 0.85
-                context = rag.get_context(search_query, top_k=top_k, relevance_threshold=threshold)
+                # For follow-ups, use higher min_confidence (1.2) since we're searching combined query
+                min_conf = 1.2 if (is_followup or is_vague) else 0.80
+                context = rag.get_context(search_query, top_k=top_k, relevance_threshold=threshold, min_confidence=min_conf)
                 context_duration = time.perf_counter() - context_start
                 print(f"[TIME] RAG Context Prep: {context_duration:.2f}s")
                 sources = list(set([
@@ -421,6 +443,15 @@ async def chat_stream(request: Request, message: str = Form(...), use_rag: bool 
             word.lower() in message.lower() for word in ['bugflow', 'bug flow', 'waterfall', 'spiral', 'v-model', 'severity', 'accuracy']
         )
         
+        # TOPIC SWITCH DETECTION: If message gets a good score on its own, it's a NEW topic
+        # This prevents "Pyramid of Giza" from being combined with "waterfall model" context
+        if is_vague and not is_followup:
+            test_results = rag.search(message, top_k=1)
+            if test_results and test_results[0][1] < 0.75:  # Good score = new topic
+                print(f"[DEBUG] Topic switch detected: '{message}' scores {test_results[0][1]:.3f} on its own")
+                is_vague = False  # Treat as new query, not follow-up
+                has_specific_topic = True
+        
         if (is_followup or is_vague) and llm.conversation_history and not has_specific_topic:
             topic_question = None
             assistant_context = None
@@ -459,7 +490,9 @@ async def chat_stream(request: Request, message: str = Form(...), use_rag: bool 
             # Use moderate threshold for follow-ups (1.1), balanced for new questions (0.85)
             context_start = time.perf_counter()
             threshold = 1.1 if (is_followup or is_vague) else 0.85
-            context = rag.get_context(search_query, top_k=top_k, relevance_threshold=threshold)
+            # For follow-ups, use higher min_confidence (1.2) since we're searching combined query
+            min_conf = 1.2 if (is_followup or is_vague) else 0.80
+            context = rag.get_context(search_query, top_k=top_k, relevance_threshold=threshold, min_confidence=min_conf)
             context_duration = time.perf_counter() - context_start
             print(f"[TIME] RAG Context Prep: {context_duration:.2f}s")
             sources = list(set([
@@ -582,7 +615,8 @@ async def websocket_transcribe(websocket: WebSocket):
         await websocket.close()
 
 @app.post("/speak")
-async def text_to_speech(text: str = Form(...), voice: str = Form(None)):
+@limiter.limit("30/minute")
+async def text_to_speech(request: Request, text: str = Form(...), voice: str = Form(None)):
     """
     Convert text to speech.
     
@@ -609,7 +643,8 @@ async def text_to_speech(text: str = Form(...), voice: str = Form(None)):
 
 
 @app.post("/speak-stream")
-async def text_to_speech_stream(text: str = Form(...), voice: str = Form(None)):
+@limiter.limit("30/minute")
+async def text_to_speech_stream(request: Request, text: str = Form(...), voice: str = Form(None)):
     """
     Stream TTS sentence by sentence for lower perceived latency.
     Returns audio chunks as multipart response.
@@ -683,7 +718,8 @@ upload_status = LRUUploadStatus(maxsize=100)
 
 
 @app.post("/upload")
-async def upload_file(file: UploadFile = File(...)):
+@limiter.limit("5/minute")
+async def upload_file(request: Request, file: UploadFile = File(...)):
     """
     Upload a file to be indexed.
     For large files (PDFs), processes in background.
@@ -746,6 +782,14 @@ async def _process_file_background(upload_id: str, file_path: Path, filename: st
             "file": filename,
             "result": result
         }
+        
+        # Trigger config agent to update Whisper prompt with new terms
+        try:
+            from modules.config_agent import run_async
+            run_async()
+        except Exception as e:
+            print(f"[WARN] Config agent error: {e}")
+            
     except Exception as e:
         upload_status[upload_id] = {
             "status": "error",

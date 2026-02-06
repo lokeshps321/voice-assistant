@@ -36,9 +36,16 @@ class RAGEngine:
         """Initialize the RAG engine."""
         if RAGEngine._embeddings is None:
             print("Loading embedding model...")
+            # Auto-detect GPU with CPU fallback
+            try:
+                import torch
+                device = 'cuda' if torch.cuda.is_available() else 'cpu'
+            except ImportError:
+                device = 'cpu'
+            print(f"  Using device: {device}")
             RAGEngine._embeddings = HuggingFaceEmbeddings(
                 model_name=config.EMBEDDING_MODEL,
-                model_kwargs={'device': 'cuda'},  # Re-enabled GPU search
+                model_kwargs={'device': device},
                 encode_kwargs={'normalize_embeddings': True}
             )
             print("Embedding model loaded!")
@@ -292,7 +299,7 @@ class RAGEngine:
             print(f"Search error: {e}")
             return []
     
-    def get_context(self, query: str, top_k: int = None, relevance_threshold: float = 0.7) -> str:
+    def get_context(self, query: str, top_k: int = None, relevance_threshold: float = 0.7, min_confidence: float = 0.80) -> str:
         """
         Get formatted context for LLM from relevant documents.
         
@@ -302,14 +309,22 @@ class RAGEngine:
             relevance_threshold: Maximum score (distance) to consider relevant.
                                  Lower = stricter, Higher = more lenient.
                                  Default 1.0 for new questions, use 1.3 for follow-ups.
+            min_confidence: Minimum confidence for BEST result to be considered valid.
+                           If best result score > min_confidence, query is off-topic.
             
         Returns:
-            Formatted context string
+            Formatted context string (empty if off-topic or no relevant content)
         """
         results = self.search(query, top_k)
         
         if not results:
             return ""
+        
+        # CONFIDENCE CHECK: If even the best result is too weak, query is likely off-topic
+        best_score = results[0][1]  # First result has lowest distance = best match
+        if best_score > min_confidence:
+            print(f"[RAG] Query likely off-topic (best score: {best_score:.3f} > {min_confidence})")
+            return ""  # Return empty to trigger "not in syllabus" response
         
         context_parts = []
         seen_content = set()  # Avoid duplicate content

@@ -72,12 +72,19 @@ class SpeechToText:
                 print("Audio too short or empty")
                 return ""
             
-            # Transcribe with initial prompt for better accuracy on technical terms
+            # Transcribe with dynamic initial prompt from config agent
+            # Terms are auto-extracted from uploaded documents
+            try:
+                from modules.config_agent import get_whisper_prompt
+                initial_prompt = get_whisper_prompt()
+            except Exception:
+                initial_prompt = "Software Engineering, SEPM, SDLC, Agile, Scrum, Waterfall, syllabus"
+            
             segments, info = self._model.transcribe(
                 audio_array,
                 beam_size=5,
                 language="en",
-                initial_prompt="Software Engineering, SEPM, SDLC, CMM, CMMI, Agile, Scrum, Waterfall, requirements, deployment, testing, BCS501, syllabus, college, student, teacher",
+                initial_prompt=initial_prompt,
                 vad_filter=True,  # Voice activity detection
                 vad_parameters=dict(
                     min_silence_duration_ms=500,
@@ -116,56 +123,12 @@ class SpeechToText:
     
     def _post_process(self, text: str) -> str:
         """
-        Fix common transcription errors.
+        Post-process transcription.
+        
+        Note: No corrections applied - Whisper's initial_prompt handles technical
+        terms, and RAG's semantic search handles variations/typos naturally.
         """
-        # Common corrections (case-insensitive)
-        corrections = {
-            # Technical terms
-            "icpm": "SEPM",
-            "s e p m": "SEPM",
-            "s d l c": "SDLC",
-            "c m m": "CMM",
-            "c m m i": "CMMI",
-            # Aadhar Card variations
-            "haadhar": "Aadhar",
-            "addar": "Aadhar",
-            "adar": "Aadhar",
-            "aadar": "Aadhar",
-            "curd": "Card",
-            "aadhar curd": "Aadhar Card",
-            "haadhar curd": "Aadhar Card",
-            # Voter ID variations
-            "motes": "notes",
-            "other card": "Voter ID",
-            "other cut": "Voter ID",
-            "voting card": "Voter ID",
-            "voter card": "Voter ID",
-            # Software terms
-            "water fall": "Waterfall",
-            "spiral modal": "spiral model",
-            "agi": "Agile",
-            # V-Model variations
-            "remodel": "V-Model",
-            "b-vodal": "V-Model",
-            "v modal": "V-Model",
-            "b model": "V-Model",
-            "be model": "V-Model",
-            # XP / Extreme Programming
-            "extreme lead": "Streamlit",
-            "extreme leaving": "Extreme Programming",
-            "extreme living": "Extreme Programming",
-            "stream lit": "Streamlit",
-            "stream lead": "Streamlit",
-            "x p": "XP",
-            "crumb": "Scrum",
-        }
-        
-        result = text
-        for wrong, correct in corrections.items():
-            pattern = re.compile(re.escape(wrong), re.IGNORECASE)
-            result = pattern.sub(correct, result)
-        
-        return result
+        return text
     
     def transcribe_file(self, file_path: str) -> str:
         """

@@ -1,35 +1,35 @@
 # Core dependencies
-fastapi>=0.104.0
-uvicorn[standard]>=0.24.0
-python-multipart>=0.0.6
+fastapi==0.125.0
+uvicorn[standard]==0.38.0
+python-multipart==0.0.21
 
 # Speech-to-Text
-faster-whisper>=0.10.0
+faster-whisper==1.1.1
 
 # Text-to-Speech
-kokoro>=0.3.4
-soundfile>=0.12.1
+kokoro==0.9.4
+soundfile==0.13.1
 
 # LLM
-ollama>=0.1.0
+ollama==0.6.1
 
 # RAG System
-langchain>=0.1.0
+langchain==1.2.0
 langchain-huggingface>=0.0.1
 langchain-chroma>=0.1.0
-chromadb>=0.4.0
-sentence-transformers>=2.2.0
+chromadb==1.3.7
+sentence-transformers==5.2.0
 
 # Document Loaders
-pypdf>=3.17.0
-unstructured>=0.10.0
+pypdf==6.4.2
+unstructured==0.18.21
 
 # Audio Processing
-numpy>=1.24.0
-scipy>=1.11.0
-pydub>=0.25.1
+numpy==2.2.6
+scipy==1.15.2
+pydub==0.25.1
 
 # Utilities
-python-dotenv>=1.0.0
-aiofiles>=23.2.1
-slowapi>=0.1.9
+python-dotenv==1.2.1
+aiofiles==25.1.0
+slowapi==0.1.9

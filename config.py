@@ -77,40 +77,9 @@ FOLLOWUP_KEYWORDS = [
 CONTEXT_HISTORY_LENGTH = 2  # Number of recent exchanges to use for context
 
 # ============= ANTI-HALLUCINATION FILTER =============
-# Off-topic keywords that should ALWAYS be rejected (never in syllabus)
-OFF_TOPIC_KEYWORDS = [
-    # Entertainment & Fun
-    'joke', 'jokes', 'funny', 'humor', 'laugh', 'sing', 'song', 'poem', 'poetry',
-    'movie', 'film', 'actor', 'actress', 'celebrity', 'oscar', 'grammy',
-    
-    # Weather & Time
-    'weather', 'temperature', 'forecast', 'climate today', 'what time',
-    
-    # Food & Cooking
-    'cook', 'recipe', 'food', 'ingredient', 'meal', 'pasta', 'cake', 'dish',
-    
-    # Sports
-    'sports', 'game score', 'match result', 'player', 'football', 'cricket',
-    'who won the match', 'best player',
-    
-    # Finance & Crypto
-    'stock', 'crypto', 'bitcoin', 'ethereum', 'trading', 'invest',
-    
-    # News & Politics
-    'news', 'headlines', 'breaking', 'politics',
-    
-    # Geography & Landmarks
-    'pyramid of giza', 'eiffel tower', 'taj mahal', 'great wall',
-    'capital of', 'president of', 'prime minister',
-    
-    # Celebrities & Famous People
-    'elon musk', 'jeff bezos', 'mark zuckerberg', 'bill gates',
-    
-    # Greetings & Small Talk
-    'how are you', 'hello how', 'hi how', 'good morning', 'good evening',
-    'meaning of life', 'tell me about yourself', 'what can you do',
-    'are you an ai', 'are you a bot', 'who made you', 'who created you',
-]
+# Off-topic blocking DISABLED - RAG handles this via no-context rejection
+# If no relevant documents found, LLM returns "not in syllabus" message
+OFF_TOPIC_KEYWORDS = []  # Empty = trust RAG to filter
 
 # Supported file extensions for RAG
 SUPPORTED_EXTENSIONS = {
