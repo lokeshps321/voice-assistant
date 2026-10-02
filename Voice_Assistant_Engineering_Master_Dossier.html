@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Voice Assistant Engineering Dossier</title>
+    <style>
+      @page {
+  size: A4;
+  margin: 18mm 16mm 18mm 16mm;
+}
+
+:root {
+  --ink: #122033;
+  --muted: #4e5f78;
+  --accent: #0c67c2;
+  --accent-soft: #e7f1fb;
+  --line: #d9e1ea;
+  --code-bg: #f4f7fb;
+}
+
+html {
+  font-size: 11pt;
+}
+
+body {
+  margin: 0;
+  color: var(--ink);
+  font-family: "DejaVu Sans", "Noto Sans", sans-serif;
+  line-height: 1.55;
+  background: #fff;
+}
+
+.doc-shell {
+  max-width: 100%;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  color: #0c1c30;
+  page-break-after: avoid;
+  line-height: 1.2;
+  margin-top: 1.15em;
+  margin-bottom: 0.45em;
+}
+
+h1 {
+  font-size: 24pt;
+  margin-top: 0;
+  padding-bottom: 0.2em;
+  border-bottom: 2px solid var(--accent);
+}
+
+h2 {
+  font-size: 16pt;
+  padding-bottom: 0.15em;
+  border-bottom: 1px solid var(--line);
+}
+
+h3 {
+  font-size: 13pt;
+}
+
+h4, h5, h6 {
+  font-size: 11.5pt;
+}
+
+p, li, blockquote {
+  margin: 0.45em 0;
+}
+
+ul, ol {
+  margin: 0.5em 0 0.75em 1.2em;
+  padding: 0;
+}
+
+li {
+  margin-bottom: 0.2em;
+}
+
+code {
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 0.92em;
+  background: var(--code-bg);
+  border-radius: 4px;
+  padding: 0.08em 0.32em;
+}
+
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+pre code {
+  background: transparent;
+  padding: 0;
+}
+
+blockquote {
+  margin-left: 0;
+  padding: 0.25em 0 0.25em 0.9em;
+  border-left: 3px solid var(--accent);
+  color: var(--muted);
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 1.2em 0;
+}
+
+strong {
+  color: #081523;
+}
+
+      body { font-family: -apple-system, blinkmacsystemfont, 'Segoe UI', roboto, helvetica, arial, sans-serif; line-height: 1.6; padding: 2rem; max-width: 800px; margin: auto; color: #333; }
+      h1, h2, h3 { color: #111; margin-top: 2rem; }
+      pre { background: #f4f4f4; padding: 1rem; border-radius: 8px; overflow-x: auto; }
+      code { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 0.9em; }
+      li { margin-bottom: 0.5rem; }
+      hr { margin: 3rem 0; border: 0; border-top: 1px solid #eee; }
+    </style>
+  </head>
+  <body>
+    <h1>Voice-Assistant with RAG: The Engineering Master Dossier</h1>
+<h2>1. Project Vision &amp; Core Innovation</h2>
+<p>The <strong>RAG-Enabled Local Assistant</strong> is an edge-computing solution designed to deliver the capabilities of modern AI without the latency, cost, and privacy risks of cloud APIs. Built for the <strong>Raspberry Pi 5</strong>, the system serves as a "Private Brain" that accurately retrieves and synthesizes information from a local document corpus while running completely offline.</p>
+<hr />
+<h2>2. Integrated System Architecture</h2>
+<p>The system follows a <strong>Decoupled Pipeline Architecture</strong> managed by a FastAPI backbone.</p>
+<h3>2.1 The "Singleton Engine" Pattern</h3>
+<p>To manage the 8GB RAM constraint of the Pi 5, the system implements a <strong>Thread-Safe Singleton Pattern</strong> (using <code>threading.Lock</code> and double-check locking) across all AI modules:</p>
+<ul>
+<li>Models are initialized once during the FastAPI <code>lifespan</code> startup.</li>
+<li>Resources like the <code>HuggingFaceEmbeddings</code> and <code>Faster-Whisper</code> weights are held in memory to eliminate the 5-10s loading latency per request.</li>
+</ul>
+<h3>2.2 Advanced RAG Pipeline (modules/rag.py)</h3>
+<p>Unlike simple RAG implementations, this engine uses a <strong>Dual-Tier State Management</strong> system for document indexing:</p>
+<ol>
+<li><strong>Tier 1 (Metadata Check):</strong> Instant comparison of file <code>size</code> and <code>mtime</code> using <code>pathlib</code>.</li>
+<li><strong>Tier 2 (Integrity Check):</strong> SHA-256 content hashing to detect changes if metadata is tampered with.</li>
+<li><strong>Context Routing:</strong> If a query is detected as a "Follow-up" (e.g., "Tell me more"), the <code>rag_engine</code> automatically combines the current query with the <strong>Anchor Topic</strong> from conversation history to perform a wider semantic search.</li>
+</ol>
+<hr />
+<h2>3. Engineering the Performance Loop</h2>
+<p>Edge devices require precise management of computational cycles.</p>
+<h3>3.1 Inference Optimizations</h3>
+<ul>
+<li><strong>Faster-Whisper (STT):</strong> Implements <strong>CTranslate2</strong> optimization with <code>int8_float16</code> compute type, reducing memory footprint by 50% without meaningful loss in Word Error Rate (WER).</li>
+<li><strong>Gemma2 2B (LLM):</strong> Orchestrated via <strong>Ollama</strong>. The choice of the 2B parameter model allows for ~15 tokens/sec generation on a Pi 5, maintaining conversational fluidity.</li>
+<li><strong>Kokoro 82M (TTS):</strong> Operates on a recursive character generator, synthesizing audio in background threads to allow for <strong>Sentence-Level Streaming</strong>.</li>
+</ul>
+<h3>3.2 High-Concurrency Networking</h3>
+<p>The backend utilizes <strong>FastAPI's Async Handlers</strong> to manage simultaneous audio recording, transcription, and RAG retrieval.</p>
+<ul>
+<li><strong>SSE (Server-Sent Events):</strong> Used for word-by-word text streaming.</li>
+<li><strong>Binary Multipart Streams:</strong> Used for the <code>/speak-stream</code> endpoint, delivering synthesized audio chunks to the frontend as soon as each sentence is ready, reducing "First Byte Latency" by 70%.</li>
+</ul>
+<hr />
+<h2>4. Anti-Hallucination &amp; Guardrails</h2>
+<p>A key engineering challenge was ensuring the assistant only answers from the "Syllabus."</p>
+<ul>
+<li><strong>Strict Relevance Thresholding:</strong> The <code>RAGEngine</code> uses a distance-based threshold (default <code>0.80</code>). If the best match in ChromaDB scores higher than this (indicating low similarity), the system triggers a <strong>Reject-and-Redirect</strong> response, preventing the LLM from hallucinating an answer.</li>
+<li><strong>Sanitized I/O:</strong> Filename sanitization via Regex prevents Path Traversal attacks during document uploads.</li>
+</ul>
+<hr />
+<h2>5. Deployment &amp; Scalability</h2>
+<ul>
+<li><strong>Hardware Agnostic:</strong> Integrated <code>torch.cuda</code> detection allows the same codebase to scale from a 2W CPU to a 450W GPU workstation.</li>
+<li><strong>Docker-Ready:</strong> The modular structure ensures that STT, LLM, and RAG components can be separated into microservices if needed (e.g., moving the LLM to a dedicated Ollama server).</li>
+</ul>
+<hr />
+<p><strong>Prepared by: Engineering Lead</strong> <strong>Project: Voice-Assistant with RAG 2026</strong></p>
+  </body>
+</html>

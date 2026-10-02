@@ -17,6 +17,7 @@ __pycache__/
 vectorstore/
 uploads/
 data/
+chats/
 
 # Models (too large for git)
 *.pt
@@ -34,3 +35,11 @@ Thumbs.db
 
 # Test files
 test_*.txt
+
+# Agent runtime / local state (never commit)
+agent-runtime/node_modules/
+agent-runtime/tokens/
+agent-runtime/state/
+browser_profiles/
+vectorstore_gemini_partial/
+.playwright-mcp/

@@ -16,7 +16,9 @@ const clearChatBtn = document.getElementById('clearChatBtn');
 const pttButton = document.getElementById('pttButton');
 const voiceSelect = document.getElementById('voiceSelect');
 const autoSpeakCheckbox = document.getElementById('autoSpeak');
+const voiceToggle = document.getElementById('voiceToggle');
 const useRagCheckbox = document.getElementById('useRag');
+const useWebCheckbox = document.getElementById('useWeb');
 const audioVisualizer = document.getElementById('audioVisualizer');
 const stopButton = document.getElementById('stopButton');
 
@@ -30,6 +32,9 @@ let animationId;
 let audioContext;
 let analyser;
 let recordingStartTime = 0;
+let currentChatId = localStorage.getItem('currentChatId') || '';
+let currentMessages = [];
+const UI_COLLAPSE_AFTER = 12;
 
 // ===== Initialize =====
 document.addEventListener('DOMContentLoaded', async () => {
@@ -42,6 +47,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadVoices();
     await loadDocuments();
     setupEventListeners();
+    syncVoiceToggle(localStorage.getItem('voiceReplies') === 'on');
+    if (useWebCheckbox) {
+        const savedWeb = localStorage.getItem('webSearch');
+        useWebCheckbox.checked = savedWeb !== 'off';
+        useWebCheckbox.addEventListener('change', () => {
+            localStorage.setItem('webSearch', useWebCheckbox.checked ? 'on' : 'off');
+        });
+    }
+    await initChats();
 
     console.log(' Voice Assistant ready');
 });
@@ -114,7 +128,9 @@ async function loadVoices() {
                 const option = document.createElement('option');
                 option.value = voice;
                 option.textContent = voice;
-                if (voice === 'af_heart') option.selected = true;
+                // Default comes from the server (config.TTS_VOICE) rather than
+                // a hardcoded voice name, so it survives provider changes.
+                if (voice === data.default) option.selected = true;
                 voiceSelect.appendChild(option);
             });
         }
@@ -247,6 +263,36 @@ function setupEventListeners() {
     if (stopButton) {
         stopButton.addEventListener('click', stopAudio);
     }
+
+    if (voiceToggle) {
+        voiceToggle.addEventListener('click', () => {
+            syncVoiceToggle(!autoSpeakCheckbox.checked);
+        });
+    }
+    if (autoSpeakCheckbox) {
+        autoSpeakCheckbox.addEventListener('change', () => {
+            syncVoiceToggle(autoSpeakCheckbox.checked);
+        });
+    }
+
+    const newChatBtn = document.getElementById('newChatBtn');
+    if (newChatBtn) {
+        newChatBtn.addEventListener('click', () => startNewChat());
+    }
+}
+
+function syncVoiceToggle(enabled) {
+    if (autoSpeakCheckbox) autoSpeakCheckbox.checked = enabled;
+    localStorage.setItem('voiceReplies', enabled ? 'on' : 'off');
+    if (!voiceToggle) return;
+    voiceToggle.classList.toggle('on', enabled);
+    voiceToggle.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    voiceToggle.title = enabled ? 'Voice replies on' : 'Voice replies off';
+    const icon = voiceToggle.querySelector('i');
+    const label = voiceToggle.querySelector('.voice-toggle-label');
+    if (icon) icon.className = enabled ? 'ph-fill ph-speaker-high' : 'ph ph-speaker-slash';
+    if (label) label.textContent = enabled ? 'Voice on' : 'Voice off';
+    if (!enabled) stopAudio();
 }
 
 // ===== Recording Functions =====
@@ -506,7 +552,7 @@ async function sendTextMessage() {
 
 // ===== Get AI Response =====
 async function getAIResponse(message) {
-    updateStatus('Thinking...');
+    updateStatus(useWebCheckbox && useWebCheckbox.checked ? 'Searching...' : 'Thinking...');
 
     // Show typing indicator
     const typingDiv = document.createElement('div');
@@ -528,6 +574,8 @@ async function getAIResponse(message) {
         const formData = new FormData();
         formData.append('message', message);
         formData.append('use_rag', useRagCheckbox.checked);
+        formData.append('use_web', useWebCheckbox ? useWebCheckbox.checked : true);
+        if (currentChatId) formData.append('chat_id', currentChatId);
 
         const response = await fetch('/chat', {
             method: 'POST',
@@ -539,10 +587,14 @@ async function getAIResponse(message) {
         // Remove typing indicator
         typingDiv.remove();
 
-        // Add response message
-        addMessage('assistant', data.response, data.sources);
+        if (data.chat_id) {
+            currentChatId = data.chat_id;
+            localStorage.setItem('currentChatId', currentChatId);
+        }
+        if (data.title) setHeaderTitle(data.title);
+        addMessage('assistant', data.response, data.sources, data.display);
+        await loadChatList();
 
-        // Text to speech
         if (autoSpeakCheckbox.checked && data.response) {
             await speakText(data.response);
         } else {
@@ -571,71 +623,58 @@ async function speakText(text) {
         updateStatus('Speaking...');
         showStopButton();
         isSpeaking = true;
-        audioQueue = [];
-        isPlayingQueue = false;
 
         const formData = new FormData();
         formData.append('text', text);
         formData.append('voice', voiceSelect.value);
 
-        // Use streaming endpoint
-        const response = await fetch('/speak-stream', {
+        // Use simple /speak endpoint for reliability
+        const response = await fetch('/speak', {
             method: 'POST',
             body: formData
         });
 
         if (!response.ok) {
-            throw new Error('TTS streaming failed');
+            throw new Error('TTS failed: ' + response.status);
         }
 
-        const reader = response.body.getReader();
-        let buffer = new Uint8Array(0);
+        const audioBlob = await response.blob();
 
-        // Read chunks from stream
-        while (true) {
-            const { done, value } = await reader.read();
-
-            if (done) break;
-
-            // Append new data to buffer
-            const newBuffer = new Uint8Array(buffer.length + value.length);
-            newBuffer.set(buffer);
-            newBuffer.set(value, buffer.length);
-            buffer = newBuffer;
-
-            // Parse audio chunks (4-byte length header + audio data)
-            while (buffer.length >= 4) {
-                const length = new DataView(buffer.buffer, buffer.byteOffset, 4).getUint32(0);
-
-                if (buffer.length < 4 + length) break; // Wait for more data
-
-                // Extract audio chunk
-                const audioData = buffer.slice(4, 4 + length);
-                buffer = buffer.slice(4 + length);
-
-                // Create blob and queue for playback
-                const audioBlob = new Blob([audioData], { type: 'audio/wav' });
-                const audioUrl = URL.createObjectURL(audioBlob);
-                audioQueue.push(audioUrl);
-
-                // Start playing if not already
-                if (!isPlayingQueue) {
-                    playNextInQueue();
-                }
-            }
-        }
-
-        // If no audio was queued (short text), mark as done
-        if (audioQueue.length === 0 && !isPlayingQueue) {
+        if (audioBlob.size === 0) {
+            console.warn('Empty audio response');
             isSpeaking = false;
             hideStopButton();
             updateStatus('Ready');
+            return;
         }
 
+        const audioUrl = URL.createObjectURL(audioBlob);
+        currentAudio = new Audio(audioUrl);
+
+        currentAudio.onended = () => {
+            isSpeaking = false;
+            currentAudio = null;
+            hideStopButton();
+            updateStatus('Ready');
+            URL.revokeObjectURL(audioUrl);
+        };
+
+        currentAudio.onerror = (e) => {
+            console.error('Audio playback error:', e);
+            isSpeaking = false;
+            currentAudio = null;
+            hideStopButton();
+            updateStatus('Ready');
+            URL.revokeObjectURL(audioUrl);
+        };
+
+        await currentAudio.play();
+
     } catch (error) {
-        console.error('TTS streaming error:', error);
-        // Fallback to non-streaming
-        await speakTextFallback(text);
+        console.error('TTS error:', error);
+        isSpeaking = false;
+        hideStopButton();
+        updateStatus('Ready');
     }
 }
 
@@ -722,6 +761,9 @@ function stopAudio() {
         currentAudio.currentTime = 0;
         currentAudio = null;
     }
+    // Clear any queued audio
+    audioQueue = [];
+    isPlayingQueue = false;
     isSpeaking = false;
     hideStopButton();
     updateStatus('Ready');
@@ -736,12 +778,178 @@ function hideStopButton() {
     if (stopButton) stopButton.classList.add('hidden');
 }
 
+async function initChats() {
+    await loadChatList();
+    if (currentChatId) {
+        const ok = await openChat(currentChatId);
+        if (ok) return;
+    }
+    await startNewChat();
+}
+
+async function loadChatList() {
+    try {
+        const response = await fetch('/chats');
+        const data = await response.json();
+        renderChatList(data.chats || []);
+    } catch (error) {
+        console.error('Failed to load chats:', error);
+    }
+}
+
+function renderChatList(chats) {
+    const list = document.getElementById('chatList');
+    if (!list) return;
+    if (!chats.length) {
+        list.innerHTML = '<div class="doc-meta">No chats yet.</div>';
+        return;
+    }
+    list.innerHTML = chats.map(chat => `
+        <div class="chat-item ${chat.id === currentChatId ? 'active' : ''}" data-id="${chat.id}">
+            <span class="chat-item-title">${escapeHtml(chat.title || 'New chat')}</span>
+            <button class="chat-item-delete" type="button" data-delete="${chat.id}" title="Delete chat">
+                <i class="ph ph-trash"></i>
+            </button>
+        </div>
+    `).join('');
+    list.querySelectorAll('.chat-item').forEach(item => {
+        item.addEventListener('click', (event) => {
+            if (event.target.closest('[data-delete]')) return;
+            openChat(item.dataset.id);
+        });
+    });
+    list.querySelectorAll('[data-delete]').forEach(button => {
+        button.addEventListener('click', (event) => {
+            event.stopPropagation();
+            deleteChat(button.getAttribute('data-delete'));
+        });
+    });
+}
+
+async function startNewChat() {
+    try {
+        const response = await fetch('/chats', { method: 'POST' });
+        const chat = await response.json();
+        currentChatId = chat.id;
+        currentMessages = [];
+        localStorage.setItem('currentChatId', currentChatId);
+        setHeaderTitle(chat.title || 'New chat');
+        showWelcome();
+        await loadChatList();
+    } catch (error) {
+        console.error('Failed to start chat:', error);
+    }
+}
+
+async function openChat(chatId) {
+    try {
+        const response = await fetch(`/chats/${chatId}`);
+        if (!response.ok) return false;
+        const chat = await response.json();
+        currentChatId = chat.id;
+        localStorage.setItem('currentChatId', currentChatId);
+        currentMessages = chat.messages || [];
+        setHeaderTitle(chat.title || 'Chat');
+        renderTranscript(currentMessages);
+        await loadChatList();
+        return true;
+    } catch (error) {
+        console.error('Failed to open chat:', error);
+        return false;
+    }
+}
+
+async function deleteChat(chatId) {
+    if (!confirm('Delete this chat and its memory?')) return;
+    try {
+        await fetch(`/chats/${chatId}`, { method: 'DELETE' });
+        if (chatId === currentChatId) {
+            currentChatId = '';
+            localStorage.removeItem('currentChatId');
+            await startNewChat();
+        } else {
+            await loadChatList();
+        }
+    } catch (error) {
+        console.error('Failed to delete chat:', error);
+    }
+}
+
+function setHeaderTitle(title) {
+    const header = document.getElementById('headerTitle');
+    if (header) header.textContent = title || 'Chat';
+}
+
+function showWelcome() {
+    chatMessages.innerHTML = `
+        <div class="welcome-state">
+            <div class="brand-icon">
+                <i class="ph-fill ph-sparkle"></i>
+            </div>
+            <h1>How can I help you today?</h1>
+            <p>Ask anything. Upload a document if you want answers from your files.</p>
+        </div>
+    `;
+}
+
+function renderTranscript(messages) {
+    chatMessages.innerHTML = '';
+    if (!messages.length) {
+        showWelcome();
+        return;
+    }
+    messages.forEach(item => {
+        addMessage(item.role, item.content, item.sources || [], item.display || null, { fromStore: true });
+    });
+}
+
+function maybeCollapseMessages() {
+    const expanded = document.getElementById('earlierWrap') && !document.getElementById('earlierWrap').hidden;
+    if (expanded) return;
+
+    const oldWrap = document.getElementById('earlierWrap');
+    const oldBtn = document.getElementById('earlierToggle');
+    if (oldWrap) {
+        while (oldWrap.firstChild) {
+            chatMessages.insertBefore(oldWrap.firstChild, oldWrap);
+        }
+        oldWrap.remove();
+    }
+    if (oldBtn) oldBtn.remove();
+
+    const nodes = [...chatMessages.querySelectorAll('.message:not(.typing-message)')];
+    if (nodes.length <= UI_COLLAPSE_AFTER) return;
+
+    const hideCount = nodes.length - UI_COLLAPSE_AFTER;
+    const wrap = document.createElement('div');
+    wrap.id = 'earlierWrap';
+    wrap.hidden = true;
+    nodes.slice(0, hideCount).forEach(node => wrap.appendChild(node));
+
+    const button = document.createElement('button');
+    button.id = 'earlierToggle';
+    button.className = 'earlier-toggle';
+    button.type = 'button';
+    button.textContent = `Show ${hideCount} earlier messages`;
+    button.addEventListener('click', () => {
+        wrap.hidden = !wrap.hidden;
+        button.textContent = wrap.hidden
+            ? `Show ${hideCount} earlier messages`
+            : 'Hide earlier messages';
+    });
+
+    chatMessages.insertBefore(wrap, chatMessages.firstChild);
+    chatMessages.insertBefore(button, wrap.nextSibling);
+}
+
 // ===== Add Message to Chat =====
-function addMessage(role, content, sources = []) {
-    // Remove welcome state if present
+function addMessage(role, content, sources = [], display = null, options = {}) {
     const welcomeState = document.querySelector('.welcome-state');
     if (welcomeState) {
         welcomeState.remove();
+    }
+    if (!options.fromStore) {
+        currentMessages.push({ role, content, sources, display });
     }
 
     const messageDiv = document.createElement('div');
@@ -751,7 +959,7 @@ function addMessage(role, content, sources = []) {
     if (sources && sources.length > 0) {
         sourcesHtml = `
             <div class="message-sources">
-                ${sources.map(s => `<span class="source-tag">${s}</span>`).join('')}
+                ${sources.map(s => `<span class="source-tag">${escapeHtml(s)}</span>`).join('')}
             </div>
         `;
     }
@@ -759,13 +967,270 @@ function addMessage(role, content, sources = []) {
     messageDiv.innerHTML = `
         <div class="message-avatar">${role === 'user' ? '<i class="ph-fill ph-user"></i>' : '<i class="ph-fill ph-sparkle"></i>'}</div>
         <div class="message-content">
-            <div class="message-bubble">${escapeHtml(content)}</div>
+            <div class="message-bubble">${renderReplyHtml(role, content, display)}</div>
             ${sourcesHtml}
         </div>
     `;
 
     chatMessages.appendChild(messageDiv);
+    if (role === 'assistant' && display && display.format === 'chart' && display.chart) {
+        drawReplyChart(messageDiv.querySelector('canvas'), display.chart);
+    }
+    if (role === 'assistant' && display && display.format === 'diagram' && display.diagram) {
+        drawReplyDiagram(messageDiv.querySelector('svg'), display.diagram);
+    }
+    maybeCollapseMessages();
     scrollToBottom();
+}
+
+function renderReplyHtml(role, content, display) {
+    const text = escapeHtml((display && display.text) || content || '');
+    if (role !== 'assistant' || !display) {
+        return `<div class="reply-text">${text}</div>`;
+    }
+
+    const format = display.format || 'text';
+    if (format === 'table' && display.table) {
+        return `<div class="reply-text">${text}</div>${renderTableHtml(display.table)}`;
+    }
+    if (format === 'chart' && display.chart) {
+        return `<div class="reply-text">${text}</div><div class="reply-chart-wrap"><canvas></canvas></div>`;
+    }
+    if (format === 'diagram' && display.diagram) {
+        return `<div class="reply-text">${text}</div><div class="evidence-note"><i class="ph-fill ph-check-circle"></i> Diagram grounded in retrieved document evidence</div><div class="reply-diagram-wrap"><svg class="reply-diagram" role="img"></svg></div>`;
+    }
+    return `<div class="reply-text">${text}</div>`;
+}
+
+function renderTableHtml(table) {
+    const headers = (table.headers || []).map(h => `<th>${escapeHtml(String(h))}</th>`).join('');
+    const rows = (table.rows || []).map(row => {
+        const cells = (Array.isArray(row) ? row : [row])
+            .map(cell => `<td>${escapeHtml(String(cell))}</td>`)
+            .join('');
+        return `<tr>${cells}</tr>`;
+    }).join('');
+    return `<div class="reply-table-wrap"><table class="reply-table"><thead><tr>${headers}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function diagramSvgElement(name, attributes = {}) {
+    const element = document.createElementNS('http://www.w3.org/2000/svg', name);
+    Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, String(value)));
+    return element;
+}
+
+function diagramLabelLines(label, maxLength = 18) {
+    const words = String(label || '').split(/\s+/).filter(Boolean);
+    const lines = [];
+    let current = '';
+    words.forEach(word => {
+        const candidate = current ? `${current} ${word}` : word;
+        if (candidate.length > maxLength && current) {
+            lines.push(current);
+            current = word;
+        } else {
+            current = candidate;
+        }
+    });
+    if (current) lines.push(current);
+    return lines.slice(0, 3);
+}
+
+function drawReplyDiagram(svg, diagram) {
+    if (!svg || !diagram || !Array.isArray(diagram.nodes)) return;
+    const nodes = diagram.nodes;
+    const edges = Array.isArray(diagram.edges) ? diagram.edges : [];
+    const nodeById = new Map(nodes.map(node => [node.id, node]));
+    const incoming = new Map(nodes.map(node => [node.id, 0]));
+    const outgoing = new Map(nodes.map(node => [node.id, []]));
+    edges.forEach(edge => {
+        if (!nodeById.has(edge.from) || !nodeById.has(edge.to)) return;
+        incoming.set(edge.to, (incoming.get(edge.to) || 0) + 1);
+        outgoing.get(edge.from).push(edge.to);
+    });
+
+    // Layer a directed acyclic graph from its roots. Nodes in a cycle simply
+    // fall into the first layer, which still produces a readable safe render.
+    const level = new Map();
+    const queue = nodes.filter(node => incoming.get(node.id) === 0).map(node => node.id);
+    queue.forEach(id => level.set(id, 0));
+    while (queue.length) {
+        const current = queue.shift();
+        const currentLevel = level.get(current) || 0;
+        (outgoing.get(current) || []).forEach(next => {
+            level.set(next, Math.max(level.get(next) || 0, currentLevel + 1));
+            incoming.set(next, (incoming.get(next) || 0) - 1);
+            if (incoming.get(next) === 0) queue.push(next);
+        });
+    }
+    nodes.forEach(node => {
+        if (!level.has(node.id)) level.set(node.id, 0);
+    });
+
+    const layers = new Map();
+    nodes.forEach(node => {
+        const current = level.get(node.id) || 0;
+        if (!layers.has(current)) layers.set(current, []);
+        layers.get(current).push(node);
+    });
+    const highestLevel = Math.max(...layers.keys());
+    const nodeWidth = 164;
+    const nodeHeight = 64;
+    const xGap = 92;
+    const yGap = 34;
+    const margin = 34;
+    const widestLayer = Math.max(...[...layers.values()].map(items => items.length));
+    const width = margin * 2 + (highestLevel + 1) * nodeWidth + highestLevel * xGap;
+    const height = Math.max(150, margin * 2 + widestLayer * nodeHeight + Math.max(0, widestLayer - 1) * yGap + 26);
+    const positions = new Map();
+    [...layers.entries()].forEach(([layer, items]) => {
+        const occupied = items.length * nodeHeight + Math.max(0, items.length - 1) * yGap;
+        const offsetY = Math.max(margin + 18, (height - occupied) / 2);
+        items.forEach((node, index) => {
+            positions.set(node.id, {
+                x: margin + layer * (nodeWidth + xGap),
+                y: offsetY + index * (nodeHeight + yGap),
+            });
+        });
+    });
+
+    svg.replaceChildren();
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    svg.setAttribute('aria-label', diagram.title || 'Evidence-grounded diagram');
+    const defs = diagramSvgElement('defs');
+    const marker = diagramSvgElement('marker', {
+        id: 'diagram-arrow', viewBox: '0 0 10 10', refX: 8, refY: 5,
+        markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse',
+    });
+    marker.appendChild(diagramSvgElement('path', { d: 'M 0 0 L 10 5 L 0 10 z', class: 'diagram-arrow' }));
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+
+    const title = diagramSvgElement('text', { x: margin, y: 20, class: 'diagram-title' });
+    title.textContent = diagram.title || 'Diagram';
+    svg.appendChild(title);
+
+    edges.forEach(edge => {
+        const from = positions.get(edge.from);
+        const to = positions.get(edge.to);
+        if (!from || !to) return;
+        const startX = from.x + nodeWidth;
+        const startY = from.y + nodeHeight / 2;
+        const endX = to.x;
+        const endY = to.y + nodeHeight / 2;
+        const bend = Math.max(30, (endX - startX) / 2);
+        const path = diagramSvgElement('path', {
+            d: `M ${startX} ${startY} C ${startX + bend} ${startY}, ${endX - bend} ${endY}, ${endX} ${endY}`,
+            class: 'diagram-edge', 'marker-end': 'url(#diagram-arrow)',
+        });
+        svg.appendChild(path);
+        if (edge.label) {
+            const edgeLabel = diagramSvgElement('text', {
+                x: (startX + endX) / 2, y: (startY + endY) / 2 - 7, class: 'diagram-edge-label',
+            });
+            edgeLabel.textContent = String(edge.label);
+            svg.appendChild(edgeLabel);
+        }
+    });
+
+    nodes.forEach((node, index) => {
+        const position = positions.get(node.id);
+        if (!position) return;
+        const group = diagramSvgElement('g', { class: `diagram-node diagram-node-${index % 5}` });
+        group.appendChild(diagramSvgElement('rect', {
+            x: position.x, y: position.y, width: nodeWidth, height: nodeHeight, rx: 10,
+        }));
+        const lines = diagramLabelLines(node.label);
+        const startY = position.y + nodeHeight / 2 - ((lines.length - 1) * 8);
+        lines.forEach((line, lineIndex) => {
+            const text = diagramSvgElement('text', {
+                x: position.x + nodeWidth / 2, y: startY + lineIndex * 16, class: 'diagram-node-label',
+            });
+            text.textContent = line;
+            group.appendChild(text);
+        });
+        svg.appendChild(group);
+    });
+}
+
+function chartColor(seed, alpha = 1) {
+    let hash = 0;
+    const text = String(seed);
+    for (let i = 0; i < text.length; i++) {
+        hash = ((hash << 5) - hash) + text.charCodeAt(i);
+        hash |= 0;
+    }
+    const hue = Math.abs(hash) % 360;
+    const sat = 68 + (Math.abs(hash) % 18);
+    const light = 54 + (Math.abs(hash >> 8) % 14);
+    return `hsla(${hue}, ${sat}%, ${light}%, ${alpha})`;
+}
+
+function paletteFor(items, alpha = 0.9) {
+    return items.map((item, i) => chartColor(`${item ?? ''}-${i}`, alpha));
+}
+
+function drawReplyChart(canvas, chart) {
+    if (!canvas || typeof Chart === 'undefined') return;
+    const labels = chart.labels || [];
+    const type = chart.type || 'bar';
+    let datasets = [];
+
+    if (Array.isArray(chart.series) && chart.series.length) {
+        datasets = chart.series.map((series, i) => {
+            const name = series.name || `Series ${i + 1}`;
+            const color = chartColor(`${name}-${i}`);
+            return {
+                label: name,
+                data: series.values || [],
+                borderColor: color,
+                backgroundColor: type === 'line'
+                    ? chartColor(`${name}-${i}`, 0.18)
+                    : type === 'pie'
+                        ? paletteFor(labels)
+                        : color,
+                tension: 0.35,
+                fill: type === 'line',
+                pointBackgroundColor: color,
+            };
+        });
+    } else {
+        const values = chart.values || [];
+        const sliceColors = paletteFor(labels.length ? labels : values);
+        datasets = [{
+            label: chart.title || '',
+            data: values,
+            backgroundColor: type === 'line' ? chartColor(chart.title || 'line', 0.18) : sliceColors,
+            borderColor: type === 'line' ? chartColor(chart.title || 'line') : sliceColors,
+            tension: 0.35,
+            fill: type === 'line',
+            pointBackgroundColor: chartColor(chart.title || 'line'),
+        }];
+    }
+
+    new Chart(canvas, {
+        type,
+        data: { labels, datasets },
+        options: {
+            responsive: true,
+            maintainAspectRatio: true,
+            plugins: {
+                legend: {
+                    display: type === 'pie' || datasets.length > 1,
+                    labels: { color: '#a1a1aa' },
+                },
+                title: {
+                    display: Boolean(chart.title),
+                    text: chart.title || '',
+                    color: '#ffffff',
+                },
+            },
+            scales: type === 'pie' ? {} : {
+                x: { ticks: { color: '#a1a1aa' }, grid: { color: 'rgba(255,255,255,0.06)' } },
+                y: { ticks: { color: '#a1a1aa' }, grid: { color: 'rgba(255,255,255,0.06)' } },
+            },
+        },
+    });
 }
 
 // ===== Utility Functions =====
@@ -782,6 +1247,32 @@ function escapeHtml(text) {
     const div = document.createElement('div');
     div.textContent = text;
     return div.innerHTML;
+}
+
+function delay(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function waitForUpload(uploadId, timeoutMs = 120000, intervalMs = 2000) {
+    const start = Date.now();
+
+    while (Date.now() - start < timeoutMs) {
+        await delay(intervalMs);
+
+        try {
+            const response = await fetch(`/upload-status/${uploadId}`);
+            const data = await response.json();
+
+            if (data.status === 'done') return data;
+            if (data.status === 'error') {
+                throw new Error(data.error || 'Upload processing failed');
+            }
+        } catch (error) {
+            console.error('Upload status error:', error);
+        }
+    }
+
+    throw new Error('Upload processing timed out');
 }
 
 // ===== File Upload =====
@@ -809,6 +1300,10 @@ async function uploadFiles(files) {
 
             const data = await response.json();
             console.log('Upload result:', data);
+            if (data.status === 'processing' && data.upload_id) {
+                updateStatus('Processing...');
+                await waitForUpload(data.upload_id);
+            }
 
         } catch (error) {
             console.error('Upload error:', error);
@@ -842,17 +1337,9 @@ async function clearAllHistory() {
     try {
         await fetch('/clear', { method: 'POST' });
         await loadDocuments();
-
-        // Clear chat messages
-        chatMessages.innerHTML = `
-            <div class="welcome-state">
-                <div class="brand-icon">
-                    <i class="ph-fill ph-sparkle"></i>
-                </div>
-                <h1>How can I help you today?</h1>
-                <p>Upload a document to get started or just start talking.</p>
-            </div>
-        `;
+        currentChatId = '';
+        localStorage.removeItem('currentChatId');
+        await startNewChat();
 
         updateStatus('Cleared');
         setTimeout(() => updateStatus('Ready'), 2000);
@@ -867,18 +1354,13 @@ async function clearChatOnly() {
     if (!confirm('Clear chat history? (Documents will be kept)')) return;
 
     try {
-        await fetch('/clear-chat', { method: 'POST' });
-
-        // Clear chat messages
-        chatMessages.innerHTML = `
-            <div class="welcome-state">
-                <div class="brand-icon">
-                    <i class="ph-fill ph-sparkle"></i>
-                </div>
-                <h1>Chat cleared!</h1>
-                <p>Your documents are still indexed. Start a new conversation.</p>
-            </div>
-        `;
+        const formData = new FormData();
+        if (currentChatId) formData.append('chat_id', currentChatId);
+        await fetch('/clear-chat', { method: 'POST', body: formData });
+        currentMessages = [];
+        setHeaderTitle('New chat');
+        showWelcome();
+        await loadChatList();
 
         updateStatus('Chat Cleared');
         setTimeout(() => updateStatus('Ready'), 2000);

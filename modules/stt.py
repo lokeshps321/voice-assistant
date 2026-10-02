@@ -1,168 +1,210 @@
-"""Speech-to-Text module using faster-whisper."""
+"""Speech-to-Text module using Groq Cloud (Whisper).
+
+Replaces the local faster-whisper model. The Whisper variant is auto-selected
+from Groq's live /models endpoint (see modules/providers.py) and can be pinned
+with GROQ_STT_MODEL in .env.
+"""
 
 import io
-import re
-import numpy as np
-import time
+import os
+import wave
+import logging
 import threading
-from faster_whisper import WhisperModel
+
+import httpx
+
 import config
+from modules.providers import groq_registry, GroqRegistry
+
+logger = logging.getLogger(__name__)
 
 # Thread-safe singleton lock
 _stt_lock = threading.Lock()
 
+# Groq rejects clips shorter than ~0.01s; our own floor is stricter anyway.
+MIN_SAMPLES_RATIO = 0.1  # seconds of audio required before we bother calling
+
 
 class SpeechToText:
-    """Whisper-based Speech-to-Text engine."""
-    
+    """Groq Whisper-based Speech-to-Text engine."""
+
     _instance = None
-    _model = None
-    
+    _model_id = None
+
     def __new__(cls):
-        """Thread-safe singleton pattern for model loading efficiency."""
+        """Thread-safe singleton pattern."""
         if cls._instance is None:
             with _stt_lock:
                 if cls._instance is None:  # Double-check pattern
                     cls._instance = super().__new__(cls)
         return cls._instance
-    
+
     def __init__(self):
-        """Initialize the Whisper model."""
-        if SpeechToText._model is None:
-            print(f"[INFO] Loading Whisper {config.WHISPER_MODEL} model on {config.WHISPER_DEVICE} ({config.WHISPER_COMPUTE_TYPE})...")
-                
-            SpeechToText._model = WhisperModel(
-                config.WHISPER_MODEL,
-                device=config.WHISPER_DEVICE,
-                compute_type=config.WHISPER_COMPUTE_TYPE
+        """Resolve the Whisper model to use (no local model loading)."""
+        if SpeechToText._model_id is None:
+            SpeechToText._model_id = groq_registry.pick("stt")
+            logger.info(
+                "[stt] using %s on Groq (auto-resolved)", SpeechToText._model_id
             )
-            print(f"[OK] Whisper model loaded (Device: {SpeechToText._model.model.device})")
-    
+        self.model = SpeechToText._model_id
+
+    # ------------------------------------------------------------------
+    # Groq transport
+    # ------------------------------------------------------------------
+    @property
+    def _headers(self) -> dict:
+        key = os.getenv("GROQ_API_KEY", "").strip()
+        if not key:
+            raise RuntimeError("GROQ_API_KEY is not set in .env")
+        return {"Authorization": f"Bearer {key}"}
+
+    def _prompt(self) -> str:
+        """
+        Domain vocabulary hint, auto-extracted from the uploaded documents.
+        Whisper uses this to spell technical terms correctly.
+        """
+        try:
+            from modules.config_agent import get_whisper_prompt
+
+            return get_whisper_prompt()
+        except Exception:
+            return (
+                "Software Engineering, SEPM, SDLC, Agile, Scrum, Waterfall, "
+                "syllabus"
+            )
+
+    def _post(self, filename: str, audio_bytes: bytes) -> str:
+        """Send audio to Groq's transcription endpoint and return the text."""
+        try:
+            resp = httpx.post(
+                f"{GroqRegistry.BASE_URL}/audio/transcriptions",
+                headers=self._headers,
+                files={"file": (filename, audio_bytes, "audio/wav")},
+                data={
+                    "model": self.model,
+                    "language": "en",
+                    "response_format": "json",
+                    "temperature": "0",
+                    "prompt": self._prompt(),
+                },
+                timeout=120,
+            )
+            resp.raise_for_status()
+            return (resp.json().get("text") or "").strip()
+        except httpx.HTTPStatusError as exc:
+            logger.error(
+                "Groq transcription failed HTTP %s: %s",
+                exc.response.status_code,
+                exc.response.text[:300],
+            )
+            return ""
+        except Exception as exc:
+            logger.error("Groq transcription error: %s", exc)
+            return ""
+
+    # ------------------------------------------------------------------
+    # Public API (unchanged signatures)
+    # ------------------------------------------------------------------
     def transcribe(self, audio_bytes: bytes, sample_rate: int = 16000) -> str:
         """
         Transcribe audio bytes to text.
-        
+
         Args:
             audio_bytes: Raw audio data as bytes (WAV format expected)
-            sample_rate: Sample rate of the audio (default 16000 Hz)
-            
+            sample_rate: Sample rate if the payload is headerless PCM
+
         Returns:
             Transcribed text string
         """
         try:
-            import wave
-            import io
-            
-            # Try to read as WAV file first
-            try:
-                wav_io = io.BytesIO(audio_bytes)
-                with wave.open(wav_io, 'rb') as wav_file:
-                    frames = wav_file.getnframes()
-                    sample_rate = wav_file.getframerate()
-                    audio_data = wav_file.readframes(frames)
-                    
-                # Convert to numpy array
-                audio_array = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
-            except Exception:
-                # If not WAV, try direct conversion (assuming raw PCM)
-                audio_array = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-            
-            # Check if audio is too short or empty
-            if len(audio_array) < sample_rate * 0.1:  # Less than 0.1 seconds
-                print("Audio too short or empty")
+            if not audio_bytes:
                 return ""
-            
-            # Transcribe with dynamic initial prompt from config agent
-            # Terms are auto-extracted from uploaded documents
+
+            # Verify it is a real WAV and long enough to be worth an API call.
+            payload = audio_bytes
             try:
-                from modules.config_agent import get_whisper_prompt
-                initial_prompt = get_whisper_prompt()
-            except Exception:
-                initial_prompt = "Software Engineering, SEPM, SDLC, Agile, Scrum, Waterfall, syllabus"
-            
-            segments, info = self._model.transcribe(
-                audio_array,
-                beam_size=5,
-                language="en",
-                initial_prompt=initial_prompt,
-                vad_filter=True,  # Voice activity detection
-                vad_parameters=dict(
-                    min_silence_duration_ms=500,
-                    speech_pad_ms=200
-                )
-            )
-            
-            # Combine all segments
-            text_parts = []
-            seg_start = time.perf_counter()
-            for i, segment in enumerate(segments):
-                segment_text = segment.text.strip()
-                if segment_text:
-                    text_parts.append(segment_text)
-            
-            text = " ".join(text_parts)
-            
-            # Post-processing: Fix common transcription errors
+                with wave.open(io.BytesIO(audio_bytes), "rb") as wav_file:
+                    frames = wav_file.getnframes()
+                    rate = wav_file.getframerate() or sample_rate
+                    duration = frames / float(rate) if rate else 0.0
+                if duration < MIN_SAMPLES_RATIO:
+                    logger.info("Audio too short (%.2fs), skipping", duration)
+                    return ""
+            except wave.Error:
+                # Headerless PCM - wrap it so Whisper can read it.
+                payload = self._wrap_pcm(audio_bytes, sample_rate)
+                duration = len(audio_bytes) / float(sample_rate * 2)
+                if duration < MIN_SAMPLES_RATIO:
+                    logger.info("Audio too short (%.2fs), skipping", duration)
+                    return ""
+
+            text = self._post("audio.wav", payload)
             text = self._post_process(text)
-            
-            result = text.strip()
-            
-            # Log for debugging
-            if result:
-                print(f"Transcribed: {result}")
+
+            if text:
+                logger.info("Transcribed: %s", text)
             else:
-                print("No transcription result")
-            
-            return result
-            
-        except Exception as e:
+                logger.info("No transcription result")
+            return text
+
+        except Exception as exc:
             import traceback
-            print(f"Transcription error: {e}")
-            print(traceback.format_exc())
+
+            logger.error("Transcription error: %s", exc)
+            logger.debug(traceback.format_exc())
             return ""
-    
+
+    def transcribe_file(self, file_path: str, vad_filter: bool = True) -> str:
+        """
+        Transcribe audio from a file.
+
+        Args:
+            file_path: Path to the audio file
+            vad_filter: Kept for API compatibility. Groq's Whisper applies its
+                own voice-activity handling server-side, so this is a no-op.
+
+        Returns:
+            Transcribed text string
+        """
+        try:
+            with open(file_path, "rb") as handle:
+                audio_bytes = handle.read()
+            if not audio_bytes:
+                return ""
+            filename = os.path.basename(file_path) or "audio.wav"
+            text = self._post(filename, audio_bytes)
+            return self._post_process(text)
+        except Exception as exc:
+            logger.error("File transcription error: %s", exc)
+            return ""
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _wrap_pcm(pcm_bytes: bytes, sample_rate: int) -> bytes:
+        """Wrap headerless 16-bit mono PCM in a WAV container."""
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as wav_file:
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(sample_rate)
+            wav_file.writeframes(pcm_bytes)
+        return buffer.getvalue()
+
     def _post_process(self, text: str) -> str:
         """
         Post-process transcription.
-        
-        Note: No corrections applied - Whisper's initial_prompt handles technical
+
+        Note: No corrections applied - the domain prompt handles technical
         terms, and RAG's semantic search handles variations/typos naturally.
         """
-        return text
-    
-    def transcribe_file(self, file_path: str) -> str:
-        """
-        Transcribe audio from a file.
-        
-        Args:
-            file_path: Path to the audio file
-            
-        Returns:
-            Transcribed text string
-        """
-        try:
-            seg_start = time.perf_counter()
-            segments, info = self._model.transcribe(
-                file_path,
-                beam_size=1,
-                language="en",
-                vad_filter=True
-            )
-            
-            text_parts = []
-            for segment in segments:
-                text_parts.append(segment.text.strip())
-            
-            text = " ".join(text_parts)
-            return text.strip()
-            
-        except Exception as e:
-            print(f"File transcription error: {e}")
-            return ""
+        return (text or "").strip()
 
 
 # Global instance for easy access
 stt_engine = None
+
 
 def get_stt_engine() -> SpeechToText:
     """Get or create the STT engine singleton."""

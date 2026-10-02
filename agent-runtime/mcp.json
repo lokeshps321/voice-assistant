@@ -1,0 +1,32 @@
+{
+ "_comment": "MCP connector registry. Secrets are NEVER stored here.",
+ "servers": [
+  {
+   "name": "playwright",
+   "transport": "stdio",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@playwright/mcp@0.0.80",
+    "--headless",
+    "--user-data-dir",
+    "browser_profiles/default",
+    "--output-dir",
+    "browser_downloads",
+    "--allowed-origins",
+    "studocu.com;scribd.com;vtucircle.com"
+   ],
+   "version": "0.0.80",
+   "env": {},
+   "allowTools": [
+    "browser_navigate",
+    "browser_snapshot",
+    "browser_click",
+    "browser_wait_for",
+    "browser_take_screenshot"
+   ],
+   "destructiveTools": [],
+   "instructions": "User-driven downloads only: click only the site's official Download button, one file at a time. Never bypass paywalls or bulk-download. Premium-only or no-button pages: stop and report."
+  }
+ ]
+}

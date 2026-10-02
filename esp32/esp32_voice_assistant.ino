@@ -19,15 +19,15 @@
 // ==================== CONFIGURATION ====================
 // UPDATE THESE VALUES!
 
-const char* WIFI_SSID = "YOUR_WIFI_NAME";      // Your WiFi name
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";  // Your WiFi password
-const char* SERVER_IP = "192.168.1.100";       // Your laptop's IP address
+const char* WIFI_SSID = "LIBRARY 1";      // Your WiFi name
+const char* WIFI_PASSWORD = "12345678";  // Your WiFi password
+const char* SERVER_IP = "192.168.195.98";      // Your laptop's IP address
 const int SERVER_PORT = 8000;                   // Voice assistant port
 
 // ==================== PIN DEFINITIONS ====================
 
 // Microphone (INMP441) pins
-#define I2S_MIC_WS 15
+#define I2S_MIC_WS 12
 #define I2S_MIC_SCK 14
 #define I2S_MIC_SD 32
 
@@ -37,14 +37,14 @@ const int SERVER_PORT = 8000;                   // Voice assistant port
 #define I2S_SPK_DIN 25
 
 // Button pin (use BOOT button on ESP32)
-#define BUTTON_PIN 0
+#define BUTTON_PIN 33
 
 // ==================== AUDIO SETTINGS ====================
 
 #define SAMPLE_RATE 16000        // 16kHz for speech recognition
 #define SAMPLE_BITS 16           // 16-bit audio
-#define RECORD_SECONDS 5         // Max recording time
-#define BUFFER_SIZE 1024
+#define RECORD_SECONDS 3         // Max recording time (reduced for ESP32 RAM)
+#define BUFFER_SIZE 512
 
 // I2S port assignments
 #define I2S_MIC_PORT I2S_NUM_0
@@ -55,10 +55,11 @@ const int SERVER_PORT = 8000;                   // Voice assistant port
 bool isRecording = false;
 bool buttonPressed = false;
 
-// Audio buffer (5 seconds at 16kHz, 16-bit = 160KB)
+// Audio buffer: +44 bytes for WAV header so we can send in-place (no second malloc)
 #define MAX_AUDIO_SIZE (SAMPLE_RATE * RECORD_SECONDS * 2)
-uint8_t* audioBuffer = nullptr;
-size_t audioSize = 0;
+#define WAV_HEADER_SIZE 44
+uint8_t* audioBuffer = nullptr;  // Points to start (WAV header area)
+size_t audioSize = 0;            // Size of raw audio data only
 
 // ==================== I2S CONFIGURATION ====================
 
@@ -66,11 +67,11 @@ void setupMicrophone() {
     i2s_config_t i2s_config = {
         .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
         .sample_rate = SAMPLE_RATE,
-        .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
-        .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
+        .bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT,  // INMP441 outputs 32-bit frames
+        .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,   // L/R pin to GND = left channel
         .communication_format = I2S_COMM_FORMAT_STAND_I2S,
         .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
-        .dma_buf_count = 8,
+        .dma_buf_count = 4,
         .dma_buf_len = BUFFER_SIZE,
         .use_apll = false,
         .tx_desc_auto_clear = false,
@@ -88,7 +89,7 @@ void setupMicrophone() {
     i2s_set_pin(I2S_MIC_PORT, &pin_config);
     i2s_zero_dma_buffer(I2S_MIC_PORT);
     
-    Serial.println("[OK] Microphone initialized");
+    Serial.println("[OK] Microphone initialized (32-bit mode)");
 }
 
 void setupSpeaker() {
@@ -99,7 +100,7 @@ void setupSpeaker() {
         .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
         .communication_format = I2S_COMM_FORMAT_STAND_I2S,
         .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
-        .dma_buf_count = 8,
+        .dma_buf_count = 4,
         .dma_buf_len = BUFFER_SIZE,
         .use_apll = false,
         .tx_desc_auto_clear = true,
@@ -155,18 +156,40 @@ void recordAudio() {
     unsigned long startTime = millis();
     unsigned long maxTime = RECORD_SECONDS * 1000;
     
-    // Record while button is pressed (or max time)
+    // Record into buffer at offset 44 (leaving room for WAV header)
+    // INMP441 outputs 32-bit samples, we convert to 16-bit
     while (digitalRead(BUTTON_PIN) == LOW && (millis() - startTime) < maxTime) {
         i2s_read(I2S_MIC_PORT, tempBuffer, BUFFER_SIZE, &bytesRead, portMAX_DELAY);
         
-        if (audioSize + bytesRead < MAX_AUDIO_SIZE) {
-            memcpy(audioBuffer + audioSize, tempBuffer, bytesRead);
-            audioSize += bytesRead;
+        // Convert 32-bit samples to 16-bit (take upper 16 bits)
+        int32_t* samples32 = (int32_t*)tempBuffer;
+        int numSamples = bytesRead / 4;  // 4 bytes per 32-bit sample
+        int16_t samples16[numSamples];
+        
+        for (int i = 0; i < numSamples; i++) {
+            samples16[i] = (int16_t)(samples32[i] >> 14);  // Shift to get 16-bit from 24-bit data
+        }
+        
+        size_t converted_size = numSamples * 2;  // 2 bytes per 16-bit sample
+        if (audioSize + converted_size < MAX_AUDIO_SIZE) {
+            memcpy(audioBuffer + WAV_HEADER_SIZE + audioSize, samples16, converted_size);
+            audioSize += converted_size;
         }
     }
     
     Serial.printf("[REC] Recorded %d bytes (%.1f seconds)\n", 
                   audioSize, (float)audioSize / (SAMPLE_RATE * 2));
+    
+    // Check audio level for debugging
+    int16_t* samples = (int16_t*)(audioBuffer + WAV_HEADER_SIZE);
+    int numSamples = audioSize / 2;
+    int32_t maxVal = 0;
+    
+    for (int i = 0; i < numSamples; i++) {
+        int32_t val = abs((int32_t)samples[i]);
+        if (val > maxVal) maxVal = val;
+    }
+    Serial.printf("[REC] Max audio level: %d (of 32767)\n", maxVal);
 }
 
 // ==================== WAV HEADER ====================
@@ -213,12 +236,12 @@ void createWavHeader(uint8_t* header, size_t dataSize) {
     header[43] = (dataSize >> 24) & 0xFF;
 }
 
-// ==================== SEND TO SERVER ====================
+// ==================== VOICE INTERACTION (SINGLE REQUEST) ====================
 
-String sendAudioToServer() {
+void processVoiceInteraction() {
     if (WiFi.status() != WL_CONNECTED) {
         Serial.println("[ERROR] WiFi not connected!");
-        return "";
+        return;
     }
     
     Serial.println("[NET] Sending audio to server...");
@@ -228,55 +251,17 @@ String sendAudioToServer() {
     
     http.begin(url);
     http.addHeader("Content-Type", "audio/wav");
-    http.setTimeout(30000);  // 30 second timeout
+    http.setTimeout(60000);  // 60 second timeout (STT + LLM + TTS takes time)
     
-    // Create WAV file in memory
-    size_t wavSize = 44 + audioSize;
-    uint8_t* wavBuffer = (uint8_t*)malloc(wavSize);
-    if (!wavBuffer) {
-        Serial.println("[ERROR] Failed to allocate WAV buffer!");
-        return "";
-    }
+    // Write WAV header into first 44 bytes (audio data already at offset 44)
+    createWavHeader(audioBuffer, audioSize);
+    size_t wavSize = WAV_HEADER_SIZE + audioSize;
     
-    createWavHeader(wavBuffer, audioSize);
-    memcpy(wavBuffer + 44, audioBuffer, audioSize);
-    
-    // Send POST request
-    int httpCode = http.POST(wavBuffer, wavSize);
-    free(wavBuffer);
-    
-    String response = "";
-    if (httpCode > 0) {
-        Serial.printf("[NET] Response code: %d\n", httpCode);
-        response = http.getString();
-        Serial.printf("[NET] Got %d bytes response\n", response.length());
-    } else {
-        Serial.printf("[ERROR] HTTP error: %s\n", http.errorToString(httpCode).c_str());
-    }
-    
-    http.end();
-    return response;
-}
-
-// ==================== PLAY AUDIO FROM SERVER ====================
-
-void playAudioFromServer() {
-    if (WiFi.status() != WL_CONNECTED) {
-        Serial.println("[ERROR] WiFi not connected!");
-        return;
-    }
-    
-    Serial.println("[PLAY] Fetching audio from server...");
-    
-    HTTPClient http;
-    String url = String("http://") + SERVER_IP + ":" + SERVER_PORT + "/esp32/audio";
-    
-    http.begin(url);
-    http.setTimeout(30000);
-    
-    int httpCode = http.GET();
+    // Send audio and get WAV response directly
+    int httpCode = http.POST(audioBuffer, wavSize);
     
     if (httpCode == 200) {
+        // Server returned audio directly - play it!
         int len = http.getSize();
         Serial.printf("[PLAY] Playing %d bytes of audio\n", len);
         
@@ -292,7 +277,7 @@ void playAudioFromServer() {
             headerSkipped += toRead;
         }
         
-        // Play audio data
+        // Play audio data through speaker
         while (stream->available()) {
             int bytesRead = stream->readBytes(buffer, BUFFER_SIZE);
             i2s_write(I2S_SPK_PORT, buffer, bytesRead, &bytesWritten, portMAX_DELAY);
@@ -301,23 +286,11 @@ void playAudioFromServer() {
         Serial.println("[PLAY] Playback complete");
     } else {
         Serial.printf("[ERROR] HTTP error: %d\n", httpCode);
+        String errorBody = http.getString();
+        Serial.println("[ERROR] " + errorBody);
     }
     
     http.end();
-}
-
-// ==================== COMBINED VOICE INTERACTION ====================
-
-void processVoiceInteraction() {
-    // Step 1: Send recorded audio
-    String result = sendAudioToServer();
-    
-    if (result.length() > 0) {
-        Serial.println("[OK] Server processed request");
-        
-        // Step 2: Play response audio
-        playAudioFromServer();
-    }
 }
 
 // ==================== SETUP ====================
@@ -330,13 +303,13 @@ void setup() {
     Serial.println("   ESP32 Voice Assistant Client");
     Serial.println("========================================\n");
     
-    // Allocate audio buffer
-    audioBuffer = (uint8_t*)malloc(MAX_AUDIO_SIZE);
+    // Allocate audio buffer (+44 bytes for WAV header, avoids second malloc)
+    audioBuffer = (uint8_t*)malloc(MAX_AUDIO_SIZE + WAV_HEADER_SIZE);
     if (!audioBuffer) {
         Serial.println("[ERROR] Failed to allocate audio buffer!");
         while(1) delay(1000);
     }
-    Serial.printf("[OK] Allocated %d bytes for audio buffer\n", MAX_AUDIO_SIZE);
+    Serial.printf("[OK] Allocated %d bytes for audio buffer\n", MAX_AUDIO_SIZE + WAV_HEADER_SIZE);
     
     // Initialize button
     pinMode(BUTTON_PIN, INPUT_PULLUP);

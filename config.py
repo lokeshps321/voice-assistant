@@ -4,6 +4,12 @@ import os
 import logging
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+# Load API keys and optional model pins from .env before anything else reads
+# the environment.
+load_dotenv(Path(__file__).parent / ".env")
+
 # ============= LOGGING SETUP =============
 LOG_LEVEL = logging.INFO
 LOG_FORMAT = "[%(asctime)s] %(levelname)s - %(name)s - %(message)s"
@@ -23,41 +29,68 @@ UPLOADS_DIR.mkdir(exist_ok=True)
 VECTORSTORE_DIR.mkdir(exist_ok=True)
 DATA_DIR.mkdir(exist_ok=True)
 
+# Auto-indexing settings
+# Set to 0 to disable periodic rescans
+AUTO_INDEX_RESCAN_SECONDS = 60
+
 # ============= WEBSOCKET SETTINGS =============
 WEBSOCKET_TIMEOUT_SECONDS = 300  # 5 min timeout for idle connections
 
 # ============= STT SETTINGS =============
 MIN_AUDIO_DURATION_SEC = 0.1  # Minimum audio length to process
 
-# STT Settings (Whisper) - RE-TUNED FOR GPU STABILITY
-WHISPER_MODEL = "small"  # Reverted to cached model
-WHISPER_DEVICE = "cuda"  
-WHISPER_COMPUTE_TYPE = "int8_float16"  # Optimized for consumer GPUs
+# ============= CLOUD PROVIDERS =============
+# Model IDs are NOT configured here. Every model is auto-selected at runtime
+# from the provider's live /models endpoint - see modules/providers.py.
+# To pin one, set GROQ_LLM_MODEL / GROQ_STT_MODEL / GEMINI_EMBED_MODEL /
+# GEMINI_TTS_MODEL in .env.
 
-# TTS Settings (Kokoro) - Warm expressive English voice
-KOKORO_VOICE = "af_heart"  # Warm, expressive, human-like English female voice
-KOKORO_SPEED = 1.15  # Slightly faster for quicker responses
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 
-# LLM Settings (Ollama) - OPTIMIZED FOR PI 5
-OLLAMA_HOST = "http://localhost:11434"
-OLLAMA_MODEL = "gemma2:2b"  # Fast & accurate, 1.6GB, fits Pi 5 well
-# Alternative: "tinyllama" if qwen2.5 not available
+# STT: Groq Whisper (auto-resolved)
+STT_LANGUAGE = "en"
 
+# TTS: Gemini prebuilt voice (see modules/tts.py PREBUILT_VOICES)
+TTS_VOICE = os.getenv("GEMINI_TTS_VOICE", "Kore")
 
 # RAG Settings - OPTIMIZED FOR ACCURACY
-# Using Q&A-optimized embedding model for better retrieval
-EMBEDDING_MODEL = "sentence-transformers/multi-qa-MiniLM-L6-cos-v1"  # Optimized for Q&A!
+# Embedding backend is chosen by EMBED_PROVIDER in .env (local | gemini).
+# local  -> this model, run on-device. Free and unlimited.
+# gemini -> auto-resolved Gemini model (higher quality, 1000/day free cap).
+# The two are NOT interchangeable without rebuilding the vector store.
+# NOTE: this must stay the model that BUILT vectorstore/ - changing it
+# silently degrades retrieval, since the vectors live in a different space.
+EMBEDDING_MODEL = "sentence-transformers/multi-qa-MiniLM-L6-cos-v1"  # Q&A-optimized
 CHUNK_SIZE = 800  # Larger chunks = more context per chunk
 CHUNK_OVERLAP = 200  # More overlap = better continuity
 # RAG Settings - TUNED FOR SPEED
 TOP_K_RESULTS = 3  # Reduced for faster responses
 MAX_CONTEXT_LENGTH = 800  # Smaller context = faster LLM
 MAX_UPLOAD_SIZE = 50 * 1024 * 1024  # 50MB max upload size to prevent OOM
-# LLM Output Conciseness Settings - TUNED FOR SPEED
-LLM_DEFAULT_SENTENCE_COUNT = "2" # Ultra-concise for fast TTS
-LLM_DEFAULT_TOKENS = 60 # Reduced for faster TTS generation
-LLM_DETAILED_SENTENCE_COUNT = "3" # More detailed output
-LLM_DETAILED_TOKENS = 100 # Token limit for more detailed output
+# Pull a wider pool, then fuse semantic and lexical rankings before selecting
+# evidence for the answer. The final prompt stays intentionally compact.
+RETRIEVAL_CANDIDATE_K = 12
+RETRIEVAL_LEXICAL_CANDIDATE_K = 12
+RAG_MAX_EVIDENCE_CHUNKS = 6
+# LLM output length - sized for a general chatbot (not spoken syllabus blurbs)
+LLM_DEFAULT_SENTENCE_COUNT = "4-8"
+LLM_DEFAULT_TOKENS = 768
+LLM_DETAILED_SENTENCE_COUNT = "8-14"
+LLM_DETAILED_TOKENS = 1536
+
+# Future subscription hook. Unused for now — plans can gate features later.
+PLAN_TIER = os.getenv("PLAN_TIER", "free")
+
+# ============= MULTI-CHAT MEMORY =============
+CHATS_DIR = BASE_DIR / "chats"
+CHATS_DIR.mkdir(exist_ok=True)
+# Raw turns sent to the model (user+assistant pairs count as 2 messages)
+CHAT_KEEP_RECENT = 8
+# When a chat grows past this, older turns are folded into a stored summary
+CHAT_COMPACT_AFTER = 16
+# How many latest messages stay expanded in the UI; older ones collapse
+CHAT_UI_COLLAPSE_AFTER = 12
 
 # ============= FOLLOW-UP DETECTION =============
 # Keywords that indicate a follow-up question (used in RAG context building)
@@ -76,10 +109,9 @@ FOLLOWUP_KEYWORDS = [
 ]
 CONTEXT_HISTORY_LENGTH = 2  # Number of recent exchanges to use for context
 
-# ============= ANTI-HALLUCINATION FILTER =============
-# Off-topic blocking DISABLED - RAG handles this via no-context rejection
-# If no relevant documents found, LLM returns "not in syllabus" message
-OFF_TOPIC_KEYWORDS = []  # Empty = trust RAG to filter
+# Unused leftover. Empty = do not reject any query as off-topic.
+# General chat is the default; RAG is optional when documents match.
+OFF_TOPIC_KEYWORDS = []
 
 # Supported file extensions for RAG
 SUPPORTED_EXTENSIONS = {
@@ -95,21 +127,65 @@ SUPPORTED_EXTENSIONS = {
     ".env", ".ini", ".cfg", ".conf", ".toml",
 }
 
-# System prompt - SYLLABUS ASSISTANT FOR COLLEGE
-SYSTEM_PROMPT = """You are a professional, highly intelligent classroom assistant. You help students and teachers by providing comprehensive, synthesized answers using ONLY information from the uploaded syllabus documents.
+# How the model should choose table / chart / diagram / plain text for the UI
+DISPLAY_INSTRUCTIONS = """
+Reply with ONLY a JSON object (no markdown fences, no extra text):
+{
+  "format": "text" | "table" | "chart" | "diagram",
+  "text": "plain-language answer, also used if voice is on",
+  "table": {"headers": ["Col A", "Col B"], "rows": [["a", "b"]]},
+  "chart": {"type": "bar" | "line" | "pie", "title": "optional", "labels": ["A"], "values": [1]},
+  "diagram": {
+    "title": "short title",
+    "nodes": [{"id": "source", "label": "Source", "group": "optional"}],
+    "edges": [{"from": "source", "to": "target", "label": "optional relationship"}]
+  }
+}
 
-CRITICAL RULES - YOU MUST FOLLOW THESE STRICTLY:
-1. SYNTHESIZE & SUMMARIZE: Do not just copy a single sentence. Combine information from multiple parts of the provided context to give a COMPLETE answer.
-2. COMPARISONS: If asked to compare or find differences, explicitly explain both items using the context.
-3. GROUNDING: ONLY answer using information from the uploaded syllabus content provided in the reference.
-4. NO EXTERNAL DATA: DO NOT use general knowledge, training data, or info outside the reference.
-5. HELPFUL FALLBACK: If the question cannot be answered perfectly but there is RELATED information in the syllabus, explain the related information and mention that the specific answer is missing.
-6. NO HALLUCINATION: If NO related information exists, respond: "Sorry, that's not in the syllabus!"
-7. TONE: Be friendly, clear, and professional (3-6 sentences).
-8. CLEANLINESS: NEVER mention document structure like "Chapter 2", "Figure 2.1", "Page 40", or example filenames from the documents (like "chap01", "file1", "F1", "F2"). Explain concepts in YOUR OWN WORDS without copying document examples verbatim.
-9. NO FILLER WORDS: Do not use verbal fillers like "Okay so then", "Well", or "So" at the start of your response. Start directly with the explanation.
-10. NATURAL LANGUAGE: Use plain text only. No emojis or special symbols.
-11. CLOSING: End valid answers with a helpful closing phrase like "Hope this clarify the concept!" (no emojis).
+Pick format from the question:
+- text: greetings, explanations, how-to, opinions, anything that is not structured data
+- table: comparisons, feature lists, schedules, ranked items, multi-column facts
+- chart: numeric trends, shares, counts, year-over-year, percentages across categories
+  Use line for trends over time, bar for category comparisons, pie for parts of a whole.
+- diagram: a process flow, system architecture, concept map, or relationship
+  explanation. Use a compact directed graph: 2-10 nodes and only relationships
+  stated in the available evidence. Do not make up missing components.
 
-Remember: Your goal is to be a helpful teacher's aid. Summarize whatever is available in the documents to help the student.
+Include table only when format is table. Include chart only when format is chart.
+Include diagram only when format is diagram. `id`, `from`, and `to` use only
+letters, digits, underscores, or hyphens. Every edge endpoint must match a node.
+text is always required. No emojis. Do not start with Okay/So/Well.
 """
+
+# Default chatbot prompt (used when there is no document context)
+SYSTEM_PROMPT = """You are a helpful, intelligent assistant. Answer the user's questions clearly and directly.
+
+Guidelines:
+- Be friendly, concise, and accurate.
+- If you are unsure, say so rather than inventing details.
+""" + DISPLAY_INSTRUCTIONS
+
+# Used when uploaded documents and/or live web search were retrieved
+RAG_SYSTEM_PROMPT = """You are a helpful assistant with access to the user's uploaded documents and live web search.
+
+Guidelines:
+- Prefer uploaded documents when they answer the question.
+- Use live web search for current events, facts the model may not know, and anything missing from the documents.
+- If search results conflict, prefer the most recent and specific sources.
+- If the documents and the web are both silent, say you are unsure rather than inventing details.
+- Uploaded evidence is labeled with a source and, when available, a page number.
+  Cite document-backed claims inline as `[filename p. N]`. Do not cite a page
+  unless the labeled evidence supports the claim.
+- When asked for a diagram of uploaded material, use only entities and
+  relationships in the labeled uploaded evidence. If the evidence is not enough,
+  explain what is missing instead of inventing a diagram.
+- Be friendly, clear, and professional.
+""" + DISPLAY_INSTRUCTIONS
+
+# Skip web search for these tiny chit-chat messages
+WEB_SEARCH_SKIP = {
+    "hi", "hello", "hey", "thanks", "thank you", "ok", "okay", "bye",
+    "good morning", "good night", "yo", "sup",
+}
+
+WEB_SEARCH_RESULTS = 5

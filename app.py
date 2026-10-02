@@ -28,6 +28,8 @@ from modules.stt import get_stt_engine
 from modules.tts import get_tts_engine
 from modules.llm import get_llm_engine
 from modules.rag import get_rag_engine
+from modules.chats import get_chat_store
+from modules.search import should_search, web_search, format_web_context, web_source_labels
 
 # Rate limiter setup - protects against DoS attacks
 limiter = Limiter(key_func=get_remote_address)
@@ -57,20 +59,20 @@ async def lifespan(app: FastAPI):
         if llm.check_connection():
             print("[OK] LLM engine ready")
         else:
-            print("[WARN] LLM not connected - ensure Ollama is running")
+            print("[WARN] LLM not connected - check GROQ_API_KEY in .env")
     except Exception as e:
         print("[WARN] LLM engine error: {}".format(e))
     
     try:
         rag = get_rag_engine()
         print("[OK] RAG engine ready")
-        
+
         # AUTO-INDEX: Run in background so server starts instantly
         asyncio.create_task(_auto_index_background(rag))
             
     except Exception as e:
         print("[WARN] RAG engine error: {}".format(e))
-    
+
     print("\n[INFO] Voice Assistant is ready!")
     print("[INFO] Open http://localhost:8000 in your browser\n")
     
@@ -96,38 +98,73 @@ templates = Jinja2Templates(directory=str(config.BASE_DIR / "templates"))
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-# CORS configuration - restrict to localhost for security
+# CORS configuration - allow localhost and ESP32 client
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:8000", "http://127.0.0.1:8000"],
+    allow_origins=["http://localhost:8000", "http://127.0.0.1:8000", "http://192.168.195.26"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-async def _auto_index_background(rag):
-    """Background task to index files without blocking startup."""
-    data_files = list(config.DATA_DIR.glob("*"))
+def _iter_data_files():
+    """Yield supported files in the data directory (recursive)."""
+    for file_path in config.DATA_DIR.rglob("*"):
+        if not file_path.is_file():
+            continue
+        if file_path.name.startswith("."):
+            continue
+        if file_path.suffix.lower() not in config.SUPPORTED_EXTENSIONS:
+            continue
+        yield file_path
+
+
+async def _index_data_dir_once(rag):
+    """Index all supported files in the data directory once."""
+    data_files = list(_iter_data_files())
     if not data_files:
-        print("[INFO] No files in data folder to index")
+        print("[INFO] No supported files in data folder to index")
         return
+
+    # Smallest first. Embedding is rate-limited by the provider, so a large
+    # textbook can take many minutes - indexing small files first makes the
+    # assistant answerable early instead of after the whole corpus lands.
+    data_files.sort(key=lambda f: f.stat().st_size if f.exists() else 0)
 
     print("[INFO] Found {} files in data folder, indexing in background...".format(len(data_files)))
     for file_path in data_files:
-        if file_path.is_file() and file_path.suffix.lower() in config.SUPPORTED_EXTENSIONS:
-            try:
-                result = await asyncio.to_thread(rag.add_file, str(file_path))
-                if result.get("status") == "success":
-                    print("  [OK] Indexed: {}".format(file_path.name))
-                elif result.get("status") == "skipped":
-                    # Status is skipped when metadata/hash matches
-                    pass
-                else:
-                    print("  [WARN] Failed: {} - {}".format(file_path.name, result.get('error', 'Unknown')))
-            except Exception as e:
-                print("  [WARN] Error indexing {}: {}".format(file_path.name, e))
+        try:
+            result = await asyncio.to_thread(rag.add_file, str(file_path))
+            if result.get("status") == "success":
+                print("  [OK] Indexed: {}".format(file_path.name))
+            elif result.get("status") == "skipped":
+                # Status is skipped when metadata/hash matches
+                pass
+            else:
+                print("  [WARN] Failed: {} - {}".format(file_path.name, result.get('error', 'Unknown')))
+        except Exception as e:
+            print("  [WARN] Error indexing {}: {}".format(file_path.name, e))
     print("[INFO] Auto-indexing complete")
+
+
+async def _auto_index_background(rag):
+    """Background task to index files without blocking startup."""
+    await _index_data_dir_once(rag)
+
+    interval = config.AUTO_INDEX_RESCAN_SECONDS
+    if not interval or interval <= 0:
+        return
+
+    print(f"[INFO] Auto-index rescan every {interval}s")
+    while True:
+        try:
+            await asyncio.sleep(interval)
+            await _index_data_dir_once(rag)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"[WARN] Auto-index loop error: {e}")
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -144,34 +181,38 @@ async def health_check():
         "components": {}
     }
     
-    # Check LLM (Ollama)
+    # Check LLM (Groq)
     try:
         llm = get_llm_engine()
         health_status["components"]["llm"] = {
             "status": "ok" if llm.check_connection() else "error",
-            "model": config.OLLAMA_MODEL
+            "provider": "groq",
+            "model": llm.model
         }
     except Exception as e:
         health_status["components"]["llm"] = {"status": "error", "error": str(e)}
         health_status["status"] = "degraded"
     
-    # Check STT (Whisper)
+    # Check STT (Groq Whisper)
     try:
         stt = get_stt_engine()
         health_status["components"]["stt"] = {
-            "status": "ok" if stt._model is not None else "error",
-            "model": config.WHISPER_MODEL
+            "status": "ok" if stt.model else "error",
+            "provider": "groq",
+            "model": stt.model
         }
     except Exception as e:
         health_status["components"]["stt"] = {"status": "error", "error": str(e)}
         health_status["status"] = "degraded"
     
-    # Check TTS (Kokoro)
+    # Check TTS (Gemini)
     try:
         tts = get_tts_engine()
         health_status["components"]["tts"] = {
-            "status": "ok" if tts._pipeline is not None else "error",
-            "voice": config.KOKORO_VOICE
+            "status": "ok" if tts.model else "error",
+            "provider": tts.provider,
+            "model": tts.model,
+            "voice": tts.default_voice()
         }
     except Exception as e:
         health_status["components"]["tts"] = {"status": "error", "error": str(e)}
@@ -181,6 +222,11 @@ async def health_check():
     try:
         rag = get_rag_engine()
         doc_count = len(rag.list_documents())
+        from modules.embeddings import embedding_info
+        health_status["components"]["embeddings"] = {
+            "status": "ok",
+            **embedding_info(),
+        }
         health_status["components"]["rag"] = {
             "status": "ok",
             "documents_indexed": doc_count
@@ -222,7 +268,7 @@ async def transcribe_audio(request: Request, audio: UploadFile = File(...)):
             text = stt.transcribe_file(temp_path)
             stt_duration = time.perf_counter() - stt_start
             print(f"[TIME] STT: {stt_duration:.2f}s")
-            
+
             if not text or not text.strip():
                 print("Warning: Empty transcription result")
             
@@ -270,7 +316,7 @@ def _expand_query(query: str) -> str:
 
 @app.post("/chat")
 @limiter.limit("20/minute")  # Rate limit: 20 requests per minute per IP
-async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(True)):
+async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(True), use_web: bool = Form(True), chat_id: Optional[str] = Form(None)):
     """
     Send a message to the assistant.
     
@@ -278,15 +324,39 @@ async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(
     """
     try:
         llm = get_llm_engine()
-        
-        # ANTI-HALLUCINATION: Check for obviously off-topic queries FIRST
-        message_lower = message.lower()
-        if any(keyword in message_lower for keyword in config.OFF_TOPIC_KEYWORDS):
-            print(f"[DEBUG] Off-topic query rejected: {message}")
-            return {
-                "response": "Sorry, that information is not in the uploaded documents. Please ask something related to the syllabus!",
-                "sources": []
+        store = get_chat_store()
+        chat = store.get_or_create(chat_id)
+        history = store.llm_history(chat["id"])
+        memory = chat.get("memory") or ""
+
+        resolution = await llm.resolve_query_async(
+            message, history=history, memory=memory
+        )
+        if resolution["ambiguous"]:
+            clarification = resolution["clarification"]
+            payload = {
+                "format": "text",
+                "text": clarification,
+                "table": None,
+                "chart": None,
             }
+            chat = store.append_turn(
+                chat["id"],
+                message,
+                clarification,
+                display=payload,
+                sources=[],
+            )
+            return {
+                "response": clarification,
+                "sources": [],
+                "display": payload,
+                "chat_id": chat["id"],
+                "title": chat.get("title"),
+                "needs_clarification": True,
+            }
+
+        effective_query = resolution.get("resolved_query") or message
         
         # Standard settings for all queries
         top_k = config.TOP_K_RESULTS
@@ -299,7 +369,7 @@ async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(
             rag = get_rag_engine()
             
             # Query expansion: Add related terms to improve search
-            search_query = _expand_query(message)
+            search_query = _expand_query(effective_query)
             
             # Detect if this is a follow-up/detail request
             is_followup = any(kw in message.lower() for kw in config.FOLLOWUP_KEYWORDS)
@@ -318,20 +388,20 @@ async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(
             # TOPIC SWITCH DETECTION: If message gets a good score on its own, it's a NEW topic
             # This prevents "Pyramid of Giza" from being combined with "waterfall model" context
             if is_vague and not is_followup:
-                test_results = rag.search(message, top_k=1)
+                test_results = rag.search(effective_query, top_k=1)
                 if test_results and test_results[0][1] < 0.75:  # Good score = new topic
                     print(f"[DEBUG] Topic switch detected: '{message}' scores {test_results[0][1]:.3f} on its own")
                     is_vague = False  # Treat as new query, not follow-up
                     has_specific_topic = True
             
-            if (is_followup or is_vague) and llm.conversation_history and not has_specific_topic:
+            if (is_followup or is_vague) and history and not has_specific_topic:
                 # Get the original topic question and assistant context
                 # Key fix: Find the LAST non-follow-up user question as the topic anchor
                 topic_question = None
                 assistant_context = None
                 
                 # Walk backwards through history to find topic
-                for msg in reversed(llm.conversation_history[-6:]):
+                for msg in reversed(history[-6:]):
                     role = msg.get("role", "")
                     content = msg.get("content", "")
                     if role == "assistant" and content and assistant_context is None:
@@ -354,10 +424,10 @@ async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(
                     print(f"[DEBUG] Follow-up with assistant context: {search_query[:80]}...")
                     top_k = min(top_k + 3, 10)
                 else:
-                    search_query = _expand_query(message)
+                    search_query = _expand_query(effective_query)
             else:
                 # Use the message directly when it has a specific topic
-                search_query = _expand_query(message)
+                search_query = _expand_query(effective_query)
                 if has_specific_topic:
                     print(f"[DEBUG] Specific topic detected, using direct query: {message}")
             
@@ -370,8 +440,8 @@ async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(
             # If no results and it's a follow-up, try searching with just the message
             if not results and (is_followup or is_vague):
                 print(f"[DEBUG] No results with context, trying direct query: {message}")
-                results = rag.search(message, top_k=top_k)
-                search_query = message
+                results = rag.search(effective_query, top_k=top_k)
+                search_query = effective_query
             
             if results:
                 # Use moderate threshold for follow-ups (1.1), balanced for new questions (0.85)
@@ -380,25 +450,72 @@ async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(
                 threshold = 1.1 if (is_followup or is_vague) else 0.85
                 # For follow-ups, use higher min_confidence (1.2) since we're searching combined query
                 min_conf = 1.2 if (is_followup or is_vague) else 0.80
-                context = rag.get_context(search_query, top_k=top_k, relevance_threshold=threshold, min_confidence=min_conf)
+                evidence = rag.select_evidence(
+                    results,
+                    relevance_threshold=threshold,
+                    min_confidence=min_conf,
+                )
+                context = rag.format_evidence(evidence)
                 context_duration = time.perf_counter() - context_start
                 print(f"[TIME] RAG Context Prep: {context_duration:.2f}s")
-                sources = list(set([
-                    doc.metadata.get('file_name', 'Unknown')
-                    for doc, _ in results
-                ]))
-                print(f"[DEBUG] Found {len(results)} results from {len(sources)} sources (threshold: {threshold})")
+                sources = rag.source_labels(evidence)
+                print(f"[DEBUG] Found {len(evidence)} evidence chunks from {len(sources)} sources (threshold: {threshold})")
             else:
                 print(f"[DEBUG] No results found for query: {search_query}")
         
+        # No matching docs → general chatbot (do not refuse)
+        if not context or not str(context).strip():
+            context = None
+            sources = []
+
+        web_result = None
+        if use_web and should_search(effective_query):
+            web_start = time.perf_counter()
+            web_result = await asyncio.to_thread(web_search, effective_query)
+            print(f"[TIME] Web Search: {time.perf_counter() - web_start:.2f}s ({web_result.get('provider')})")
+            web_ctx = format_web_context(web_result)
+            if web_ctx:
+                context = (
+                    f"Uploaded documents:\n{context}\n\nLive web search:\n{web_ctx}"
+                    if context else f"Live web search:\n{web_ctx}"
+                )
+                sources = list(dict.fromkeys((sources or []) + web_source_labels(web_result)))
+
         # Get response from LLM (async to not block event loop)
         llm_start = time.perf_counter()
-        response = await llm.chat_async(message, context=context)
+        payload = await llm.chat_async(
+            message,
+            context=context,
+            return_display=True,
+            history=history,
+            memory=memory,
+        )
         llm_duration = time.perf_counter() - llm_start
         print(f"[TIME] LLM Chat: {llm_duration:.2f}s")
+        if not isinstance(payload, dict):
+            payload = {"format": "text", "text": payload, "table": None, "chart": None}
+
+        chat = store.append_turn(
+            chat["id"],
+            message,
+            payload.get("text", ""),
+            display=payload,
+            sources=sources,
+        )
+        if store.should_compact(chat["id"]):
+            older = store.pending_compact_messages(chat["id"])
+            if older:
+                summary = await llm.summarize_memory_async(older, chat.get("memory") or "")
+                keep = config.CHAT_KEEP_RECENT
+                compacted_until = max(0, len(chat.get("messages") or []) - keep)
+                chat = store.set_memory(chat["id"], summary, compacted_until)
+
         return {
-            "response": response,
-            "sources": sources
+            "response": payload.get("text", ""),
+            "sources": sources,
+            "display": payload,
+            "chat_id": chat["id"],
+            "title": chat.get("title"),
         }
         
     except Exception as e:
@@ -413,15 +530,6 @@ async def chat_stream(request: Request, message: str = Form(...), use_rag: bool 
     Returns responses word by word like ChatGPT.
     """
     import json
-    
-    # ANTI-HALLUCINATION: Check for obviously off-topic queries FIRST
-    message_lower = message.lower()
-    if any(keyword in message_lower for keyword in config.OFF_TOPIC_KEYWORDS):
-        print(f"[DEBUG] Off-topic query rejected (stream): {message}")
-        async def reject_generator():
-            yield f"data: {json.dumps({'chunk': 'Sorry, that information is not in the uploaded documents. Please ask something related to the syllabus!'})}\\n\\n"
-            yield f"data: {json.dumps({'done': True, 'sources': []})}\\n\\n"
-        return StreamingResponse(reject_generator(), media_type="text/event-stream")
     
     llm = get_llm_engine()
     
@@ -492,13 +600,19 @@ async def chat_stream(request: Request, message: str = Form(...), use_rag: bool 
             threshold = 1.1 if (is_followup or is_vague) else 0.85
             # For follow-ups, use higher min_confidence (1.2) since we're searching combined query
             min_conf = 1.2 if (is_followup or is_vague) else 0.80
-            context = rag.get_context(search_query, top_k=top_k, relevance_threshold=threshold, min_confidence=min_conf)
+            evidence = rag.select_evidence(
+                results,
+                relevance_threshold=threshold,
+                min_confidence=min_conf,
+            )
+            context = rag.format_evidence(evidence)
             context_duration = time.perf_counter() - context_start
             print(f"[TIME] RAG Context Prep: {context_duration:.2f}s")
-            sources = list(set([
-                doc.metadata.get('file_name', 'Unknown')
-                for doc, _ in results
-            ]))
+            sources = rag.source_labels(evidence)
+
+    if not context or not str(context).strip():
+        context = None
+        sources = []
     
     import queue
     import threading
@@ -584,11 +698,13 @@ async def websocket_chat(websocket: WebSocket):
                 
                 results = rag.search(search_query)
                 if results:
-                    context = rag.get_context(search_query)
-                    sources = list(set([
-                        doc.metadata.get('file_name', 'Unknown')
-                        for doc, _ in results
-                    ]))
+                    evidence = rag.select_evidence(results)
+                    context = rag.format_evidence(evidence)
+                    sources = rag.source_labels(evidence)
+
+            if not context or not str(context).strip():
+                context = None
+                sources = []
             
             # Stream response chunks
             for chunk in llm.chat_stream(message, context=context):
@@ -844,6 +960,30 @@ async def delete_file(file_name: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/chats")
+async def list_chats():
+    return {"chats": get_chat_store().list_chats()}
+
+
+@app.post("/chats")
+async def create_chat():
+    return get_chat_store().create()
+
+
+@app.get("/chats/{chat_id}")
+async def get_chat(chat_id: str):
+    chat = get_chat_store().get(chat_id)
+    if not chat:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    return chat
+
+
+@app.delete("/chats/{chat_id}")
+async def delete_chat(chat_id: str):
+    get_chat_store().delete(chat_id)
+    return {"status": "success"}
+
+
 @app.post("/clear")
 async def clear_all():
     """Clear all indexed documents and conversation history."""
@@ -853,6 +993,7 @@ async def clear_all():
         
         llm = get_llm_engine()
         llm.clear_history()
+        get_chat_store().clear_all()
         
         # Clear uploads folder
         for file in config.UPLOADS_DIR.iterdir():
@@ -866,14 +1007,83 @@ async def clear_all():
 
 
 @app.post("/clear-chat")
-async def clear_chat_history():
+async def clear_chat_history(chat_id: Optional[str] = Form(None)):
     """Clear only conversation history, keep documents indexed."""
     try:
         llm = get_llm_engine()
         llm.clear_history()
-        
+        store = get_chat_store()
+        if chat_id:
+            store.clear_messages(chat_id)
         return {"status": "success", "message": "Chat history cleared"}
         
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/models")
+async def get_models(refresh: bool = False):
+    """
+    Show which models are currently in use and what each provider offers live.
+
+    Nothing here is hardcoded - this is the actual provider catalogue, fetched
+    from Groq and Gemini. Pass ?refresh=true to bypass the cache.
+    """
+    try:
+        from modules.providers import (
+            resolved_models,
+            groq_registry,
+            gemini_registry,
+        )
+
+        payload = {"selected": resolved_models(force=refresh), "available": {}}
+
+        # Embeddings may be local rather than Gemini (EMBED_PROVIDER).
+        try:
+            from modules.embeddings import embedding_info
+            payload["selected"]["embedding"] = {**embedding_info(), "status": "ok"}
+        except Exception as e:
+            payload["selected"]["embedding"] = {"status": "error", "error": str(e)}
+
+        # TTS is cross-provider (Groq preferred, Gemini fallback), so report
+        # what the live engine actually resolved to rather than the candidate.
+        try:
+            tts = get_tts_engine()
+            payload["selected"]["tts"] = {
+                "provider": tts.provider,
+                "model": tts.model,
+                "status": "ok",
+            }
+        except Exception as e:
+            payload["selected"]["tts"] = {"status": "error", "error": str(e)}
+
+        try:
+            payload["available"]["groq"] = [
+                {
+                    "id": m["id"],
+                    "context": m["ctx"],
+                    "input": m["in_mods"],
+                    "output": m["out_mods"],
+                }
+                for m in groq_registry.models(force=refresh)
+            ]
+        except Exception as e:
+            payload["available"]["groq"] = {"error": str(e)}
+
+        try:
+            payload["available"]["gemini"] = [
+                {
+                    "id": m["id"],
+                    "input_limit": m["input_limit"],
+                    "methods": m["methods"],
+                }
+                for m in gemini_registry.models(force=refresh)
+            ]
+        except Exception as e:
+            payload["available"]["gemini"] = {"error": str(e)}
+
+        return payload
+
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -884,7 +1094,11 @@ async def get_voices():
     try:
         tts = get_tts_engine()
         voices = tts.get_available_voices()
-        return {"voices": voices, "default": config.KOKORO_VOICE}
+        return {
+            "voices": voices,
+            "default": tts.default_voice(),
+            "provider": tts.provider,
+        }
         
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -903,10 +1117,10 @@ async def esp32_voice_interaction(request: Request):
     ESP32 voice interaction endpoint.
     Receives WAV audio, transcribes, processes, generates TTS response.
     
-    Flow: Audio In → STT → LLM + RAG → TTS → Audio Out
+    Flow: Audio In -> STT -> LLM + RAG -> TTS -> Audio Out
     
-    Returns JSON with transcription and response text.
-    Audio can be fetched from /esp32/audio
+    Returns WAV audio directly so ESP32 can play it immediately.
+    Falls back to JSON error response on failure.
     """
     global _esp32_last_audio
     
@@ -925,45 +1139,41 @@ async def esp32_voice_interaction(request: Request):
             temp_path = temp_file.name
         
         try:
-            # Step 1: Transcribe audio
+            # Step 1: Transcribe audio (VAD disabled - ESP32 uses push-to-talk)
             stt = get_stt_engine()
-            transcription = stt.transcribe_file(temp_path)
+            transcription = stt.transcribe_file(temp_path, vad_filter=False)
             print(f"[ESP32] Transcription: {transcription}")
             
             if not transcription or not transcription.strip():
-                return {"error": "Could not understand audio", "transcription": "", "response": ""}
+                return JSONResponse(
+                    status_code=422,
+                    content={"error": "Could not understand audio", "transcription": "", "response": ""}
+                )
             
             # Step 2: Get RAG context
             rag = get_rag_engine()
             context = rag.get_context(transcription)
-            sources = []
-            
-            if context:
-                results = rag.search(transcription)
-                sources = list(set([
-                    doc.metadata.get('file_name', 'Unknown')
-                    for doc, _ in results
-                ]))
             
             # Step 3: Get LLM response
             llm = get_llm_engine()
             response_text = await llm.chat_async(transcription, context=context)
             print(f"[ESP32] Response: {response_text[:100]}...")
             
-            # Step 4: Generate TTS audio
+            # Step 4: Generate TTS audio and return it directly
             tts = get_tts_engine()
             audio_response = tts.synthesize(response_text)
             
             if audio_response:
                 _esp32_last_audio = audio_response
-                print(f"[ESP32] Generated {len(audio_response)} bytes of audio")
-            
-            return {
-                "transcription": transcription,
-                "response": response_text,
-                "sources": sources,
-                "audio_available": audio_response is not None
-            }
+                print(f"[ESP32] Returning {len(audio_response)} bytes of audio directly")
+                return StreamingResponse(
+                    io.BytesIO(audio_response),
+                    media_type="audio/wav",
+                    headers={"Content-Disposition": "attachment; filename=response.wav"}
+                )
+            else:
+                print("[ESP32] TTS synthesis failed, returning text only")
+                return {"error": "TTS failed", "transcription": transcription, "response": response_text}
             
         finally:
             if os.path.exists(temp_path):
@@ -1022,5 +1232,9 @@ if __name__ == "__main__":
         "app:app",
         host="0.0.0.0",
         port=8000,
-        reload=True
+        # Auto-reload restarts the process on any .py change, which ABORTS an
+        # in-progress document index and restarts that file from chunk zero.
+        # Indexing a large PDF is rate-limited and takes many minutes, so
+        # reload is opt-in for development only: DEV_RELOAD=1 ./start.sh
+        reload=os.getenv("DEV_RELOAD", "0") == "1"
     )

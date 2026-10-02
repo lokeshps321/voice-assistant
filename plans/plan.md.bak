@@ -1,0 +1,112 @@
+# Plan: Self-Connecting Agentic Voice Assistant
+
+## Goal
+From chat, the user can say anything — *"download BAI701 notes"*, *"connect
+my GitHub"*, *"add standup to my calendar tomorrow 10am"* — and the assistant
+resolves it, connects via MCP (configuring itself), authenticates with the
+user's help only when needed, and does the task. The user's prompt rules
+shape every connector's behavior.
+
+Anything the user types that maps to an MCP-capable service self-connects:
+resolve → confirm → install → authenticate → verify → work, personalized by
+the user's prompt instructions (pi-agent style self-configuration).
+
+## Current state (verified on disk, Sep 2026)
+- FastAPI backend: `/chat` (RAG + format enforcement), `/upload`,
+  `/fetch-url`, `/agent/run` bridge, `/chats` CRUD + PATCH, `/speak`,
+  `/health`
+- `modules/fetch_agent.py`: direct-PDF download + page scan + login-wall
+  ask (no stored passwords)
+- `agent-runtime/` Node sidecar (pi-agent-core 0.73.1): `rag_search`,
+  `web_search`, `fetch_notes` tools, per-chat sessions, `start.sh`
+  launches both
+- runtimes: Node 22 + npx available; **no Docker** (rules out Docker-only
+  MCP servers); user has GROQ_API_KEY + GEMINI_API_KEY in `.env`
+- BAI701: official VTU syllabus PDF indexed (64 chunks); the model question
+  paper itself is login-walled (Studocu/Scribd) or app-only (vtucircle)
+
+---
+
+## Phase 0 — Stabilize baseline (0.5 day)
+- Restart backend + sidecar; run unit tests
+- Probe set: waterfall diagram, table compare, detail text, BAI701 cited
+  answer, voice 200, `/agent/run` → `engine: pi` with `tools_used`
+- Screenshots of sidebar + diagram answer
+- **Acceptance:** all probes green
+
+## Phase 1 — Site-login downloads (1–2 days)
+- `fetch_agent.py`: persistent Playwright profiles per site
+  (`browser_profiles/studocu|scribd/` — cookies only, **no passwords
+  stored**)
+- Login handoff: bot detects wall → asks in chat for email+password →
+  uses once from memory → **redacts the message before storing the turn**
+  → verifies via avatar/download-button selector
+- Download **only via official Download buttons**; premium-only /
+  no-button / subscription-wall → stop + exact message. OTP/CAPTCHA →
+  pause + ask user (human-in-the-loop)
+- Per-site allowlist; secrets never logged
+- **Acceptance:** user-supplied Studocu link lands indexed in-chat with
+  citations; wrong-password and no-button paths show correct asks
+
+## Phase 2 — MCP bridge (2 days)
+- `agent-runtime/`: add `@modelcontextprotocol/sdk`, new `mcp-bridge.mjs`
+  supporting **stdio** (`npx`/`uvx`/binary) and **Streamable HTTP**
+- `mcp.json` registry:
+  `{ name, transport, command/url, env, allowTools[], instructions }`
+- Every MCP tool auto-exposed as pi `customTool` (namespaced
+  `mcp_<server>_<tool>`); tool snapshot into `/agent/config`
+- Reconnect with backoff; per-chat tool allowlist enforced before each
+  call
+- **Acceptance:** bridge test server connects, tools appear in
+  `/agent/config`, call round-trips
+
+## Phase 3 — Curated connectors (2 days)
+1. **Playwright-MCP** (`@playwright/mcp` via npx): navigate/click/
+   extract/download for any site; reuses Phase-1 login profiles
+2. **GitHub**: official remote `https://api.githubcopilot.com/mcp/` +
+   user PAT (`repo` scope) over HTTP — no Docker needed. Fallback:
+   direct GitHub REST in Python
+3. **Google Calendar**: OSS `nspady` server via npx, Desktop-app OAuth
+   (user clicks login once in browser; tokens stay in `~/.config`
+   locally). Prompt test: *"assign team meeting tomorrow 10am"*
+- **Acceptance:** live GitHub action (list/create issue in user's repo),
+  live calendar event created from one sentence
+
+## Phase 4 — Self-connect layer (2 days)
+- `mcp_connect("<anything>")` flow: **detect intent → resolve →
+  confirm → install → auth → verify → announce**
+- Resolver order: curated map → **official MCP Registry REST API**
+  (keyless, verified-only) → Smithery API fallback
+- Confirmation card in chat (package, transport, permissions) — nothing
+  installs without user's yes
+- Auth router: PAT-paste / browser-OAuth / session-creds, per server
+  type
+- **User prompt configures it**: per-connector `instructions` in
+  `mcp.json` injected into the tool loop; global defaults + per-chat
+  overrides
+- `mcp_list` / `mcp_remove`; failed installs roll back cleanly
+- **Acceptance:** user types *"connect notion"*, confirms once, tools
+  live within minutes; instructions visibly change behavior
+
+## Phase 5 — Hardening + docs (1 day)
+- Destructive tools (delete repo, send mail, publish) require per-call
+  confirm in chat
+- Secret hygiene audit (redaction, no creds in logs/dumps), rate limits
+  on fetch endpoints
+- README section: connectors, `mcp.json` reference, auth flows,
+  troubleshooting
+- Full regression: all Phase-0 probes + new connector probes
+
+## Risks & limits (stated upfront)
+- Google-OAuth logins can't be bot-driven → manual one-time browser
+  step (by design)
+- No-Docker constraint: Docker-only MCP servers are reported, not
+  installed
+- Test-mode Google tokens expire weekly unless the Cloud app is
+  published
+- Fair-use caps (Studocu daily/monthly) and paywalls are respected,
+  never bypassed
+- Remote MCP OAuth (GitHub remote with OAuth, Google remote MCP)
+  needs a registered OAuth app — PAT / local-OAuth paths preferred
+
+**Total ≈ 7–9 days, each phase demoed live before the next.**
