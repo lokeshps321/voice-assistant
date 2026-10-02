@@ -383,4 +383,7 @@ const boot = (async () => {
   const up = mcp.servers.filter((s) => s.status === "up").length;
   console.log(`[pi-sidecar] mcp: ${up}/${mcp.servers.length} servers up`);
 })().catch((e) => console.warn("[pi-sidecar] mcp boot failed:", e.message));
-server.listen(PORT, () => console.log(`[pi-sidecar] listening on :${PORT}`));
+// Loopback only: /run, /confirm and /auth/finish act on the user's accounts,
+// so nothing else on the network may reach them.
+const HOST = process.env.PI_SIDECAR_HOST || "127.0.0.1";
+server.listen(PORT, HOST, () => console.log(`[pi-sidecar] listening on ${HOST}:${PORT}`));

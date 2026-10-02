@@ -98,7 +98,6 @@ def confirm_login() -> dict:
             ctx = p.chromium.launch_persistent_context(
                 str(_profile_dir(site)),
                 headless=True,
-                args=["--no-sandbox"],
             )
             page = ctx.new_page()
             page.goto(url, timeout=45000)
