@@ -30,6 +30,7 @@ from modules.llm import get_llm_engine
 from modules.rag import get_rag_engine
 from modules.chats import get_chat_store
 from modules.search import should_search, web_search, format_web_context, web_source_labels
+from modules.agent_routes import router as agent_router, agent_turn
 
 # Rate limiter setup - protects against DoS attacks
 limiter = Limiter(key_func=get_remote_address)
@@ -93,6 +94,7 @@ app = FastAPI(
 # Mount static files and templates
 app.mount("/static", StaticFiles(directory=str(config.BASE_DIR / "static")), name="static")
 templates = Jinja2Templates(directory=str(config.BASE_DIR / "templates"))
+app.include_router(agent_router)
 
 # Attach rate limiter to app
 app.state.limiter = limiter
@@ -326,6 +328,13 @@ async def chat(request: Request, message: str = Form(...), use_rag: bool = Form(
         llm = get_llm_engine()
         store = get_chat_store()
         chat = store.get_or_create(chat_id)
+
+        # Approvals, "connect X", and connected-service requests go to the
+        # agent; anything else (or a down sidecar) continues as RAG chat.
+        agent_result = await agent_turn(message, chat)
+        if agent_result is not None:
+            return agent_result
+
         history = store.llm_history(chat["id"])
         memory = chat.get("memory") or ""
 

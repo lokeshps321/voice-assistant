@@ -37,6 +37,13 @@
             <div class="sidebar-content">
                 <div class="section-title">Chats</div>
                 <div class="chat-list" id="chatList"></div>
+                <div class="section-title docs-title">Connected services</div>
+                <div class="connector-list" id="connectorList"></div>
+                <div class="connector-add">
+                    <select id="connectorSelect" aria-label="Connect a service">
+                        <option value="">+ Connect a service…</option>
+                    </select>
+                </div>
                 <div class="section-title docs-title">Documents</div>
                 <div class="document-list" id="documentList">
                     <!-- Loaded dynamically -->
@@ -77,7 +84,7 @@
                         <i class="ph-fill ph-sparkle"></i>
                     </div>
                     <h1>How can I help you today?</h1>
-                    <p>Upload a document for cited answers, or ask it to draw a flow, architecture, or concept map from your files.</p>
+                    <p>Ask about your documents, or connect a service (“connect Google Calendar”) and tell me what to do in it. I always ask before changing anything.</p>
                 </div>
             </div>
 
@@ -96,7 +103,7 @@
                     </button>
 
                     <!-- Text Input -->
-                    <textarea id="textInput" rows="1" placeholder="Ask about a document, or say “draw its flow”..."></textarea>
+                    <textarea id="textInput" rows="1" placeholder="Ask anything, or say “connect Google Calendar”..."></textarea>
 
                     <!-- Voice / Stop / Send Buttons -->
                     <div class="action-group">

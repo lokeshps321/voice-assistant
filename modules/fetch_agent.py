@@ -11,8 +11,10 @@ Two paths:
      store passwords.
 """
 
+import ipaddress
 import logging
 import re
+import socket
 from pathlib import Path
 from typing import Dict, List, Optional
 from urllib.parse import urljoin, urlparse
@@ -45,6 +47,36 @@ FETCH_INTENT_RE = re.compile(
     r"|\b(notes?|pdf|paper)\b.*\b(download|fetch|link)\b",
     re.IGNORECASE,
 )
+
+
+def _check_public(request: httpx.Request) -> None:
+    """Refuse non-http(s) and private/loopback targets (also on redirects).
+
+    The agent fetches links on the user's behalf from this server, so a link
+    must never reach the local machine or the LAN (router admin, metadata
+    services, the sidecar itself).
+    """
+    url = request.url
+    if url.scheme not in ("http", "https") or not url.host:
+        raise httpx.RequestError(f"blocked URL scheme: {url.scheme}", request=request)
+    try:
+        infos = socket.getaddrinfo(url.host, url.port or (443 if url.scheme == "https" else 80))
+    except socket.gaierror as exc:
+        raise httpx.RequestError(f"cannot resolve {url.host}", request=request) from exc
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if not ip.is_global:
+            raise httpx.RequestError(f"blocked private address for {url.host}", request=request)
+
+
+def _client() -> httpx.Client:
+    return httpx.Client(
+        headers=FETCH_HEADERS,
+        timeout=FETCH_TIMEOUT,
+        follow_redirects=True,
+        max_redirects=5,
+        event_hooks={"request": [_check_public]},
+    )
 
 
 def wants_download(message: str) -> Optional[str]:
@@ -100,9 +132,7 @@ def download_pdf(url: str, chat_id: Optional[str] = None) -> Dict:
     from modules.chats import get_chat_store
 
     try:
-        with httpx.Client(
-            headers=FETCH_HEADERS, timeout=FETCH_TIMEOUT, follow_redirects=True
-        ) as client:
+        with _client() as client:
             with client.stream("GET", url) as resp:
                 resp.raise_for_status()
                 ctype = resp.headers.get("content-type", "").lower()
@@ -185,9 +215,8 @@ def download_pdf(url: str, chat_id: Optional[str] = None) -> Dict:
 def fetch_from_page(url: str) -> Dict:
     """Scan a web page for downloadable PDFs. Never logs in anywhere."""
     try:
-        resp = httpx.get(
-            url, headers=FETCH_HEADERS, timeout=FETCH_TIMEOUT, follow_redirects=True
-        )
+        with _client() as client:
+            resp = client.get(url)
     except Exception as exc:
         return {"status": "error", "message": f"Could not open that page: {exc}."}
     html = resp.text if "text/html" in resp.headers.get("content-type", "") else ""

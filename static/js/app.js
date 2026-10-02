@@ -21,6 +21,8 @@ const useRagCheckbox = document.getElementById('useRag');
 const useWebCheckbox = document.getElementById('useWeb');
 const audioVisualizer = document.getElementById('audioVisualizer');
 const stopButton = document.getElementById('stopButton');
+const connectorList = document.getElementById('connectorList');
+const connectorSelect = document.getElementById('connectorSelect');
 
 // ===== State =====
 let isRecording = false;
@@ -56,6 +58,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
     await initChats();
+    await loadConnectors();
+    setupConnectors();
 
     console.log(' Voice Assistant ready');
 });
@@ -592,11 +596,12 @@ async function getAIResponse(message) {
             localStorage.setItem('currentChatId', currentChatId);
         }
         if (data.title) setHeaderTitle(data.title);
-        addMessage('assistant', data.response, data.sources, data.display);
+        addMessage('assistant', data.response, data.sources, data.display, { live: true });
         await loadChatList();
+        if (data.agent) loadConnectors();
 
         if (autoSpeakCheckbox.checked && data.response) {
-            await speakText(data.response);
+            await speakText(spokenText(data.response));
         } else {
             updateStatus('Ready');
         }
@@ -973,6 +978,9 @@ function addMessage(role, content, sources = [], display = null, options = {}) {
     `;
 
     chatMessages.appendChild(messageDiv);
+    if (role === 'assistant' && display) {
+        attachAgentActions(messageDiv, display, options);
+    }
     if (role === 'assistant' && display && display.format === 'chart' && display.chart) {
         drawReplyChart(messageDiv.querySelector('canvas'), display.chart);
     }
@@ -984,7 +992,8 @@ function addMessage(role, content, sources = [], display = null, options = {}) {
 }
 
 function renderReplyHtml(role, content, display) {
-    const text = escapeHtml((display && display.text) || content || '');
+    const raw = escapeHtml((display && display.text) || content || '');
+    const text = role === 'assistant' ? formatInline(raw) : raw;
     if (role !== 'assistant' || !display) {
         return `<div class="reply-text">${text}</div>`;
     }
@@ -1368,4 +1377,199 @@ async function clearChatOnly() {
     } catch (error) {
         console.error('Clear chat error:', error);
     }
+}
+
+
+// ===== Agent: connectors, login links, approvals =====
+
+// Light formatting for agent replies: **bold** and `code` (input is already escaped).
+function formatInline(escaped) {
+    return escaped
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+
+// What the voice should say: no markdown symbols or long URLs.
+function spokenText(text) {
+    return (text || '')
+        .replace(/\*\*|`/g, '')
+        .replace(/https?:\/\/\S+/g, 'the link')
+        .replace(/^\s*-\s+/gm, '');
+}
+
+function sendQuickReply(text) {
+    textInput.value = text;
+    sendTextMessage();
+}
+
+function openConnectPopup(url) {
+    const popup = window.open(url, 'connect-service', 'width=520,height=700');
+    if (!popup) window.location.href = url; // popup blocked: go there directly
+}
+
+function attachAgentActions(messageDiv, display, options = {}) {
+    const content = messageDiv.querySelector('.message-content');
+    if (!content) return;
+    // Old cards from history are shown read-only; only the live reply is clickable.
+    const live = Boolean(options.live);
+
+    if (display.tools && display.tools.length) {
+        const used = document.createElement('div');
+        used.className = 'tools-used';
+        used.innerHTML = `<i class="ph ph-wrench"></i> Used: ${display.tools.map(t => escapeHtml(t.replace(/^mcp_/, ''))).join(', ')}`;
+        content.appendChild(used);
+    }
+    if (!live) return;
+
+    if (display.connect && display.connect.url) {
+        const row = document.createElement('div');
+        row.className = 'agent-actions';
+        const btn = document.createElement('button');
+        btn.className = 'agent-btn primary';
+        btn.type = 'button';
+        btn.innerHTML = `<i class="ph ph-link"></i> Connect ${escapeHtml(display.connect.title || 'service')}`;
+        btn.addEventListener('click', () => openConnectPopup(display.connect.url));
+        row.appendChild(btn);
+        content.appendChild(row);
+    }
+
+    if (display.confirm) {
+        const row = document.createElement('div');
+        row.className = 'agent-actions';
+        const yes = document.createElement('button');
+        yes.className = 'agent-btn primary';
+        yes.type = 'button';
+        yes.innerHTML = '<i class="ph ph-check"></i> Yes, do it';
+        const no = document.createElement('button');
+        no.className = 'agent-btn';
+        no.type = 'button';
+        no.innerHTML = '<i class="ph ph-x"></i> No';
+        const answer = (text) => {
+            yes.disabled = true;
+            no.disabled = true;
+            sendQuickReply(text);
+        };
+        yes.addEventListener('click', () => answer('yes'));
+        no.addEventListener('click', () => answer('no'));
+        row.append(yes, no);
+        content.appendChild(row);
+    }
+
+    if (display.secrets && display.secrets.names && display.secrets.names.length) {
+        const form = document.createElement('form');
+        form.className = 'secret-form';
+        form.autocomplete = 'off';
+        display.secrets.names.forEach(name => {
+            const label = document.createElement('label');
+            label.textContent = name;
+            const input = document.createElement('input');
+            input.type = 'password';
+            input.name = name;
+            input.required = true;
+            input.placeholder = 'Paste here (saved only on this computer)';
+            label.appendChild(input);
+            form.appendChild(label);
+        });
+        const save = document.createElement('button');
+        save.type = 'submit';
+        save.className = 'agent-btn primary';
+        save.innerHTML = '<i class="ph ph-lock-key"></i> Save keys and connect';
+        const note = document.createElement('div');
+        note.className = 'secret-note';
+        form.append(save, note);
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            save.disabled = true;
+            note.textContent = 'Saving...';
+            try {
+                for (const input of form.querySelectorAll('input')) {
+                    const fd = new FormData();
+                    fd.append('name', input.name);
+                    fd.append('value', input.value.trim());
+                    const res = await fetch('/secrets', { method: 'POST', body: fd });
+                    if (!res.ok) {
+                        const err = await res.json().catch(() => ({}));
+                        throw new Error(err.detail || `Could not save ${input.name}`);
+                    }
+                    input.value = '';
+                }
+                note.textContent = 'Saved.';
+                sendQuickReply(`connect ${display.secrets.title}`);
+            } catch (err) {
+                note.textContent = err.message;
+                save.disabled = false;
+            }
+        });
+        content.appendChild(form);
+    }
+}
+
+async function loadConnectors() {
+    if (!connectorList) return;
+    try {
+        const res = await fetch('/connectors');
+        const data = await res.json();
+        renderConnectors(data);
+    } catch (e) {
+        connectorList.innerHTML = '<div class="connector-empty">Unavailable</div>';
+    }
+}
+
+function renderConnectors(data) {
+    const connected = data.connected || [];
+    if (data.sidecar === 'down') {
+        connectorList.innerHTML = '<div class="connector-empty">Agent runtime is off - start with ./start.sh</div>';
+    } else if (!connected.length) {
+        connectorList.innerHTML = '<div class="connector-empty">None yet</div>';
+    } else {
+        connectorList.innerHTML = '';
+        connected.forEach(c => {
+            const row = document.createElement('div');
+            row.className = 'connector-item';
+            const label = c.status === 'up' ? `${c.tools.length} actions`
+                : c.status === 'needs_auth' ? 'needs login' : c.status;
+            row.innerHTML = `
+                <span class="connector-dot ${escapeHtml(c.status)}"></span>
+                <span class="connector-name" title="${escapeHtml(c.error || '')}">${escapeHtml(c.title)}</span>
+                <span class="connector-meta">${escapeHtml(label)}</span>
+                <button class="connector-remove" type="button" title="Disconnect"><i class="ph ph-x"></i></button>`;
+            row.querySelector('.connector-remove').addEventListener('click', () => {
+                sendQuickReply(`disconnect ${c.name}`);
+            });
+            if (c.status === 'needs_auth') {
+                row.querySelector('.connector-name').addEventListener('click', () => sendQuickReply(`connect ${c.name}`));
+                row.classList.add('clickable');
+            }
+            connectorList.appendChild(row);
+        });
+    }
+    if (connectorSelect) {
+        const have = new Set(connected.map(c => c.name));
+        connectorSelect.innerHTML = '<option value="">+ Connect a service…</option>' +
+            (data.available || []).filter(a => !have.has(a.key))
+                .map(a => `<option value="${escapeHtml(a.key)}">${escapeHtml(a.title)}</option>`).join('');
+    }
+}
+
+function setupConnectors() {
+    if (connectorSelect) {
+        connectorSelect.addEventListener('change', () => {
+            const opt = connectorSelect.selectedOptions[0];
+            if (!connectorSelect.value) return;
+            sendQuickReply(`connect ${opt.textContent}`);
+            connectorSelect.value = '';
+        });
+    }
+    // The login popup reports back here when the service is connected.
+    window.addEventListener('message', async (event) => {
+        if (event.origin !== window.location.origin) return;
+        const msg = event.data || {};
+        if (msg.type !== 'connector') return;
+        const text = msg.ok
+            ? `${msg.title} is connected. ${msg.detail}`
+            : `${msg.title} was not connected: ${msg.detail}`;
+        addMessage('assistant', text, [], { format: 'text', text }, { fromStore: true });
+        await loadConnectors();
+        if (autoSpeakCheckbox.checked) await speakText(spokenText(text));
+    });
 }

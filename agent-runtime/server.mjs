@@ -19,6 +19,10 @@ import {
   snapshot as mcpSnapshot,
   mcpCustomTools,
   capTools,
+  finishAuth,
+  forgetConnector,
+  pendingFor,
+  resolvePending,
 } from "./mcp-bridge.mjs";
 
 const PORT = Number(process.env.PI_SIDECAR_PORT || 8001);
@@ -174,6 +178,7 @@ function voiceTools(chatId) {
 
 const PERSONA = `You are the voice-assistant's agent. Answer briefly and directly.
 TOOL RULE (mandatory): for ANY factual question about course material, documents, notes, definitions, or processes, you MUST call rag_search FIRST and ground your answer in its evidence - never answer from memory when documents may cover it. Use web_search only for current events or things missing from documents. Use fetch_notes when the user asks to download notes/papers and gives a link. If a tool says a login is needed, stop and ask the user for a direct link or an upload - never ask for passwords. Cite document sources when given.
+CONNECTED SERVICES: tools named mcp_<service>_<tool> act on the user's connected accounts (calendar, email, repos...). Use them for requests about those services. Fill every required parameter; resolve relative dates ("tomorrow 4pm") against the current date/time given in the message. If a tool result says it is waiting for approval, stop and tell the user what will happen - never say it is done.
 SELF-CONFIG: when the user asks to connect, disconnect or change how a service behaves, use manage_connector; when they ask to change the model, answer length/detail, retrieval depth or web results, use update_settings. For connector add/remove, show the returned card and wait for their "yes".`;
 
 function pickModel() {
@@ -195,9 +200,7 @@ async function getSession(chatId) {
   if (hit) return hit.session;
   // MCP tools are resolved at session creation; adding a connector
   // requires evicting the cached session (POST /reload does this).
-  const merged = [...voiceTools(chatId), ...mcpCustomTools()];
-  const { tools, error } = capTools(merged);
-  if (error) throw new Error(error);
+  const tools = capTools(voiceTools(chatId), mcpCustomTools(chatId));
   const { session } = await createAgentSession({
     cwd: process.cwd(),
     authStorage,
@@ -235,12 +238,15 @@ function textOf(messages) {
   return out.trim();
 }
 
-function runOnce(session, message) {
+function runOnce(session, message, { nudge = true } = {}) {
   return new Promise((resolve, reject) => {
     const toolsUsed = [];
     const timer = setTimeout(() => reject(new Error("pi run timed out")), TIMEOUT_MS);
     // Per-turn nudge: gpt-oss answers from memory unless reminded to use tools.
-    const nudged = `${message}\n\n[Always call rag_search first for factual/document questions.]`;
+    const now = new Date().toString();
+    const nudged = nudge
+      ? `${message}\n\n[Now: ${now}. Always call rag_search first for factual/document questions.]`
+      : message;
     const unsub = session.subscribe((ev) => {
       try {
         if (ev.type === "tool_execution_start") toolsUsed.push(ev.toolName);
@@ -309,9 +315,54 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && req.url === "/run") {
       const body = await readJson(req);
       if (!body.message) return send(400, { error: "message required" });
-      const session = await getSession(body.chat_id || "default");
+      const chatId = body.chat_id || "default";
+      const session = await getSession(chatId);
+      const before = pendingFor(chatId)?.id || null;
       const out = await runOnce(session, body.message);
+      // A data-changing call was parked: the reply is the approval question,
+      // never the model's own wording (it might claim the action is done).
+      const pending = pendingFor(chatId);
+      if (pending && pending.id !== before) {
+        out.confirmation = { id: pending.id, summary: pending.summary };
+      }
       return send(200, out);
+    }
+    if (req.method === "GET" && req.url.startsWith("/pending")) {
+      const chatId = new URL(req.url, "http://x").searchParams.get("chat_id") || "default";
+      const p = pendingFor(chatId);
+      return send(200, { pending: p ? { id: p.id, summary: p.summary } : null });
+    }
+    if (req.method === "POST" && req.url === "/confirm") {
+      const body = await readJson(req);
+      const chatId = body.chat_id || "default";
+      const outcome = await resolvePending(chatId, Boolean(body.approve));
+      if (outcome.status === "none") return send(200, { status: "none", text: "There is nothing waiting for approval." });
+      if (outcome.status === "cancelled") {
+        return send(200, { status: "cancelled", text: "Okay, cancelled. Nothing was changed." });
+      }
+      // Let the agent phrase the real outcome briefly; fall back to raw text.
+      let text = outcome.status === "done" ? `Done. ${outcome.result}` : `That failed: ${outcome.result}`;
+      try {
+        const session = await getSession(chatId);
+        const said = await runOnce(
+          session,
+          `[The user approved: ${outcome.item.summary}\nIt has now ${outcome.status === "done" ? "run" : "FAILED"}. Result:\n${outcome.result}\nTell the user the outcome in one or two short sentences. Do not call any tools.]`,
+          { nudge: false }
+        );
+        if (said.text) text = said.text;
+      } catch {}
+      return send(200, { status: outcome.status, text, tool: `${outcome.item.server}/${outcome.item.tool}` });
+    }
+    if (req.method === "POST" && req.url === "/auth/finish") {
+      const body = await readJson(req);
+      const mcp = await finishAuth(body.name, body.code, body.state);
+      SESSIONS.clear();
+      return send(200, { status: "ok", mcp });
+    }
+    if (req.method === "POST" && req.url === "/forget") {
+      const body = await readJson(req);
+      if (body.name) forgetConnector(body.name);
+      return send(200, { status: "ok" });
     }
     if (req.method === "POST" && req.url === "/reset") {
       const body = await readJson(req).catch(() => ({}));

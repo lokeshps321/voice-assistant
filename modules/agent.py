@@ -93,7 +93,7 @@ def retrieve_evidence(
     )
     if not results and is_followup:
         results = rag.search(
-            search_query.split()[-10:],
+            " ".join(search_query.split()[-10:]),
             top_k=top_k,
             allowed_files=allowed_files,
             blocked_files=blocked_files,

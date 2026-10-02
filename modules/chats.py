@@ -183,6 +183,29 @@ class ChatStore:
             if m.get("role") in ("user", "assistant")
         ]
 
+    def attach_document(self, chat_id: str, file_name: str) -> Optional[dict]:
+        """Record that a file was added from this chat (scopes its retrieval)."""
+        with self._lock:
+            chat = self._read_chat(chat_id)
+            if not chat:
+                return None
+            docs = chat.setdefault("documents", [])
+            if file_name not in docs:
+                docs.append(file_name)
+                chat["updated_at"] = _now()
+                self._write_chat(chat)
+            return chat
+
+    def documents_by_chat(self) -> dict:
+        """chat_id -> attached file names, for every chat."""
+        with self._lock:
+            out = {}
+            for item in self._read_index():
+                chat = self._read_chat(item.get("id", ""))
+                if chat and chat.get("documents"):
+                    out[chat["id"]] = list(chat["documents"])
+            return out
+
     def set_memory(self, chat_id: str, memory: str, compacted_until: int) -> dict:
         with self._lock:
             chat = self._read_chat(chat_id)

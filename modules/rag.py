@@ -399,18 +399,35 @@ class RAGEngine:
         except Exception as e:
             return {"status": "error", "error": str(e)}
     
-    def search(self, query: str, top_k: int = None) -> List[Tuple[Document, float]]:
+    def search(
+        self,
+        query: str,
+        top_k: int = None,
+        allowed_files: Optional[List[str]] = None,
+        blocked_files: Optional[List[str]] = None,
+    ) -> List[Tuple[Document, float]]:
         """
         Search for relevant documents.
         
         Args:
             query: Search query
             top_k: Number of results to return
+            allowed_files: Only return chunks from these file names (None = all)
+            blocked_files: Never return chunks from these file names
             
         Returns:
             List of (document, score) tuples
         """
         top_k = top_k or config.TOP_K_RESULTS
+        allowed = set(allowed_files) if allowed_files is not None else None
+        blocked = set(blocked_files or [])
+
+        def visible(document: Document) -> bool:
+            name = (document.metadata or {}).get("file_name", "")
+            if name in blocked:
+                return False
+            return allowed is None or name in allowed
+
         try:
             semantic_results = self._vectorstore.similarity_search_with_score(
                 query, k=max(top_k, config.RETRIEVAL_CANDIDATE_K)
@@ -445,7 +462,11 @@ class RAGEngine:
                 item["fusion"] += 1.15 / (60 + rank)
                 item["lexical_score"] = float(lexical_score)
 
-            ranked = sorted(fused.values(), key=lambda item: item["fusion"], reverse=True)
+            ranked = sorted(
+                (item for item in fused.values() if visible(item["document"])),
+                key=lambda item: item["fusion"],
+                reverse=True,
+            )
             results = []
             for item in ranked[:top_k]:
                 document = item["document"]

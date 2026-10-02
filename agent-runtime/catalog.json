@@ -1,0 +1,120 @@
+{
+ "_comment": "Known connectors. 'match' finds the service in a request (typos ok); 'topics' routes later chat turns to the agent once connected. Remote OAuth servers connect by link; stdio packages run on this machine and need an explicit yes. Google servers share one OAuth client: GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET.",
+ "services": {
+  "google-calendar": {
+   "title": "Google Calendar",
+   "match": "\\b(google[\\s-]*)?(calend[ae]r|gcal)\\b",
+   "topics": "\\b(calend[ae]r|meeting|meetings|appointment|event|events|schedule|remind me|am i free|free slot|busy)\\b",
+   "setup": "google",
+   "entry": {
+    "transport": "http",
+    "url": "https://calendarmcp.googleapis.com/mcp/v1",
+    "auth": "oauth",
+    "oauth": {
+     "clientIdEnv": "GOOGLE_OAUTH_CLIENT_ID",
+     "clientSecretEnv": "GOOGLE_OAUTH_CLIENT_SECRET",
+     "scope": "https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events.freebusy https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.events"
+    },
+    "version": "remote",
+    "readOnlyTools": ["list_calendars", "list_events", "get_event", "suggest_time"],
+    "destructiveTools": ["create_event", "update_event", "delete_event", "respond_to_event"],
+    "instructions": "Use the primary calendar unless the user names another. Use the user's local time zone."
+   }
+  },
+  "gmail": {
+   "title": "Gmail",
+   "match": "\\b(g\\s*mail|google mail|my email|my inbox)\\b",
+   "topics": "\\b(e-?mail|emails|inbox|gmail|draft|mail from|unread)\\b",
+   "setup": "google",
+   "entry": {
+    "transport": "http",
+    "url": "https://gmailmcp.googleapis.com/mcp/v1",
+    "auth": "oauth",
+    "oauth": {
+     "clientIdEnv": "GOOGLE_OAUTH_CLIENT_ID",
+     "clientSecretEnv": "GOOGLE_OAUTH_CLIENT_SECRET",
+     "scope": "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose"
+    },
+    "version": "remote",
+    "instructions": "Never send an email without showing the full draft first."
+   }
+  },
+  "google-drive": {
+   "title": "Google Drive",
+   "match": "\\b(google[\\s-]*)?drive\\b",
+   "topics": "\\b(drive|my files|google doc|spreadsheet|folder)\\b",
+   "setup": "google",
+   "entry": {
+    "transport": "http",
+    "url": "https://drivemcp.googleapis.com/mcp/v1",
+    "auth": "oauth",
+    "oauth": {
+     "clientIdEnv": "GOOGLE_OAUTH_CLIENT_ID",
+     "clientSecretEnv": "GOOGLE_OAUTH_CLIENT_SECRET",
+     "scope": "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
+    },
+    "version": "remote"
+   }
+  },
+  "notion": {
+   "title": "Notion",
+   "match": "\\bnotion\\b",
+   "topics": "\\b(notion|my notes|my pages|workspace page)\\b",
+   "entry": {"transport": "http", "url": "https://mcp.notion.com/mcp", "auth": "oauth", "oauth": {}, "version": "remote"}
+  },
+  "linear": {
+   "title": "Linear",
+   "match": "\\blinear\\b",
+   "topics": "\\b(linear|ticket|tickets|my issues)\\b",
+   "entry": {"transport": "http", "url": "https://mcp.linear.app/mcp", "auth": "oauth", "oauth": {}, "version": "remote"}
+  },
+  "atlassian": {
+   "title": "Jira / Confluence",
+   "match": "\\b(jira|confluence|atlassian)\\b",
+   "topics": "\\b(jira|confluence|sprint|epic|ticket|tickets)\\b",
+   "entry": {"transport": "http", "url": "https://mcp.atlassian.com/v1/mcp", "auth": "oauth", "oauth": {}, "version": "remote"}
+  },
+  "sentry": {
+   "title": "Sentry",
+   "match": "\\bsentry\\b",
+   "topics": "\\b(sentry|errors in production|crash reports?)\\b",
+   "entry": {"transport": "http", "url": "https://mcp.sentry.dev/mcp", "auth": "oauth", "oauth": {}, "version": "remote"}
+  },
+  "huggingface": {
+   "title": "Hugging Face",
+   "match": "\\b(hugging\\s*face|hf hub)\\b",
+   "topics": "\\b(hugging\\s*face|hf model|datasets? on hf)\\b",
+   "entry": {"transport": "http", "url": "https://huggingface.co/mcp", "auth": "oauth", "oauth": {}, "version": "remote"}
+  },
+  "github": {
+   "title": "GitHub",
+   "match": "\\b(git\\s*hub|gh)\\b",
+   "topics": "\\b(github|my repos?|pull requests?|open issues?|create an? issue)\\b",
+   "needs_env": ["GITHUB_PAT"],
+   "setup_text": "a GitHub personal access token (github.com/settings/tokens, fine-grained, repo + issues read/write). Paste it in the key box that appears below.",
+   "entry": {
+    "transport": "http",
+    "url": "https://api.githubcopilot.com/mcp/",
+    "headers": {"Authorization": "Bearer $GITHUB_PAT", "X-MCP-Toolsets": "repos,issues,pull_requests"},
+    "version": "remote",
+    "allowTools": ["search_repositories", "list_issues", "get_issue", "create_issue", "list_pull_requests", "get_pull_request"],
+    "destructiveTools": ["create_issue"],
+    "instructions": "GitHub repos, issues and pull requests."
+   }
+  },
+  "playwright": {
+   "title": "Browser (Playwright)",
+   "match": "\\b(playwright|browser)\\b",
+   "topics": "\\b(browser|open the page|web page)\\b",
+   "local": true,
+   "entry": {
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@playwright/mcp@0.0.80", "--headless"],
+    "version": "0.0.80",
+    "allowTools": ["browser_navigate", "browser_snapshot", "browser_click", "browser_wait_for"],
+    "instructions": "User-driven browsing only."
+   }
+  }
+ }
+}

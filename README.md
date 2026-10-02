@@ -59,6 +59,22 @@ acceptance:
 No code or config change is needed; the app probes Groq at startup and falls
 back to Gemini only when Groq refuses.
 
+## Connect your apps (agent)
+
+Type or say **"connect Google Calendar"** (or Notion, Linear, Jira, Gmail, Drive,
+GitHub, or any MCP server address such as `connect https://mcp.example.com/mcp`).
+The assistant replies with a **Connect** button: log in, approve, done. Then just
+ask: "what's on my calendar tomorrow?", "add a meeting with Ravi at 4pm".
+
+- Reading is instant. Anything that **changes** data (create, send, delete...)
+  is shown first and only runs after you say or click **yes**.
+- Google needs a one-time OAuth app registration; the chat walks you through it
+  and saves the keys locally.
+- "disconnect notion" removes a service and forgets its login.
+- Needs Node 18+; `./start.sh` starts the agent runtime alongside the app. If the
+  runtime is off, chat keeps working as normal document/web Q&A.
+- Tests: `python -m unittest tests.test_agent_flow` and `cd agent-runtime && npm test`.
+
 ## Quick Start
 
 ```bash

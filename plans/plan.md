@@ -1,6 +1,10 @@
 # Plan: "Type or say it → it connects → it does it" (voice + RAG + Pi agent + MCP)
 
-> Status: DRAFT — waiting for Wags' confirmation. ESP32 is dropped.
+> Status: BUILT (Steps 0–5) on branch `feat/agent-connect`, 2026-10-02. ESP32 is dropped.
+> Differences from the draft: login tokens are stored in owner-only files (mode 600, gitignored)
+> rather than encrypted; Google services need a one-time OAuth app registration (Google does not
+> allow automatic registration) — the chat shows the steps and key boxes; "add"/"link" no longer
+> trigger a connect, so "add a meeting to my calendar" is treated as a calendar action.
 > Previous plans kept: `plan-field-copilot-old.md` (field copilot), `plan.md.bak` (self-connecting agent, Sep 10).
 
 ## 1. What the product is (functional)

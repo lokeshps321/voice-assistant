@@ -82,6 +82,11 @@ LLM_DETAILED_TOKENS = 1536
 # Future subscription hook. Unused for now — plans can gate features later.
 PLAN_TIER = os.getenv("PLAN_TIER", "free")
 
+# Pi agent sidecar (agent-runtime/server.mjs). Chat falls back to plain RAG
+# when it is not running.
+PI_SIDECAR_URL = os.getenv("PI_SIDECAR_URL", "http://localhost:8001").rstrip("/")
+PI_SIDECAR_TIMEOUT = float(os.getenv("PI_SIDECAR_TIMEOUT", "150"))
+
 # ============= MULTI-CHAT MEMORY =============
 CHATS_DIR = BASE_DIR / "chats"
 CHATS_DIR.mkdir(exist_ok=True)
